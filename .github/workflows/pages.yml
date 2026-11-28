@@ -40,7 +40,7 @@ jobs:
 
       - name: Inject EXPENSEDRIFT_API_BASE from GitHub Actions secret/var
         run: |
-          API_BASE="${{ secrets.EXPENSEDRIFT_API_BASE || '' }}"
+          API_BASE="${{ secrets.EXPENSEDRIFT_API_BASE || vars.EXPENSEDRIFT_API_BASE || '' }}"
           sed -i 's|window\.EXPENSEDRIFT_API_BASE = window\.EXPENSEDRIFT_API_BASE \|\| "";|window.EXPENSEDRIFT_API_BASE = "'"$API_BASE"'";|' _site/*.html
 
       - name: Upload GitHub Pages artifact
