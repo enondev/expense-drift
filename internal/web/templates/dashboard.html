@@ -144,6 +144,9 @@
 
     let isAuthenticated = false;
 
+    // Buttons start disabled until authentication is confirmed.
+    setButtonsEnabled(false);
+
     function setButtonsEnabled(enabled) {
       btnCollect.disabled = !enabled;
       btnArchive.disabled = !enabled;
@@ -226,10 +229,13 @@
         setButtonsEnabled(true);
       } catch (e) {
         showStatus(false, e.message);
+        // Any API error means no valid session — disable buttons.
+        isAuthenticated = false;
+        setButtonsEnabled(false);
         if (e.message.includes("401")) {
-          isAuthenticated = false;
-          setButtonsEnabled(false);
           showLogin();
+        } else {
+          showError("API unreachable: " + e.message);
         }
       }
     }
@@ -245,12 +251,14 @@
         setButtonsEnabled(true);
       } catch (e) {
         showStatus(false, e.message);
+        // Any API error means no valid session — disable buttons.
+        isAuthenticated = false;
+        setButtonsEnabled(false);
         if (e.message.includes("401")) {
-          isAuthenticated = false;
-          setButtonsEnabled(false);
           showLogin();
+        } else {
+          showError("API unreachable: " + e.message);
         }
-        showError("Failed to load metrics: " + e.message);
       }
     }
 
