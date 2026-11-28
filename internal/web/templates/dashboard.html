@@ -135,7 +135,7 @@
     }
 
     async function fetchJson(path) {
-      const res = await fetch(`${API_BASE}${path}`);
+      const res = await fetch(`${API_BASE}${path}`, { credentials: "include" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return await res.json();
     }
@@ -202,7 +202,7 @@
 
     async function ackDiff(diffId) {
       try {
-        const res = await fetch(`${API_BASE}/api/v1/diffs/${diffId}/ack`, { method: "POST" });
+        const res = await fetch(`${API_BASE}/api/v1/diffs/${diffId}/ack`, { method: "POST", credentials: "include" });
         if (res.ok) {
           loadDiffs();
           loadMetrics();
@@ -217,7 +217,7 @@
     async function triggerCollect() {
       setLoading("btn-collect", true);
       try {
-        const res = await fetch(`${API_BASE}/api/v1/trigger/collect`, { method: "POST" });
+        const res = await fetch(`${API_BASE}/api/v1/trigger/collect`, { method: "POST", credentials: "include" });
         const el = document.getElementById("collect-result");
         el.classList.remove("hidden");
         if (res.ok) {
@@ -242,7 +242,7 @@
     async function triggerArchive() {
       setLoading("btn-archive", true);
       try {
-        const res = await fetch(`${API_BASE}/api/v1/trigger/archive`, { method: "POST" });
+        const res = await fetch(`${API_BASE}/api/v1/trigger/archive`, { method: "POST", credentials: "include" });
         const el = document.getElementById("archive-result");
         el.classList.remove("hidden");
         if (res.ok) {
