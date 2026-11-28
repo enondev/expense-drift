@@ -104,6 +104,7 @@ type Server struct {
 	adminUser     string
 	adminPassword string
 	logger        *slog.Logger
+	corsOrigin    string
 }
 
 // NewServer creates a new control plane server.
@@ -118,6 +119,7 @@ func NewServer(cfg storage.Config, d1 *storage.D1Client, kv *storage.KVClient, f
 		adminUser:     getEnv("ADMIN_USER", "admin"),
 		adminPassword: getEnv("ADMIN_PASSWORD", "change_me"),
 		logger:        slog.Default(),
+		corsOrigin:    getEnv("CORS_ALLOWED_ORIGIN", "*"),
 	}
 }
 
@@ -141,6 +143,32 @@ func setProcessGetenv(fn func(string) string) {
 	processGetenv = fn
 }
 
+// corsMiddleware sets CORS headers and handles OPTIONS preflight requests.
+// Allowed origin is configurable via CORS_ALLOWED_ORIGIN env var (defaults to "*").
+func (s *Server) corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		origin := s.corsOrigin
+		if origin == "" {
+			origin = r.Header.Get("Origin")
+		}
+		if origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept")
+			w.Header().Set("Access-Control-Max-Age", "86400")
+		}
+
+		// Handle preflight requests
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		next(w, r)
+	}
+}
+
 // Routes registers all HTTP routes on the given mux.
 func (s *Server) Routes(mux *http.ServeMux) {
 	// Unauthenticated
@@ -156,15 +184,15 @@ func (s *Server) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /targets", s.requireSession(s.handleTargetsUI))
 
 	// Authenticated API endpoints (session cookie OR Bearer token OR Basic Auth)
-	mux.HandleFunc("POST /api/v1/trigger/collect", s.rateLimit(10, time.Minute, s.requireAuth(s.handleTriggerCollect)))
-	mux.HandleFunc("POST /api/v1/trigger/archive", s.rateLimit(5, time.Minute, s.requireAuth(s.handleTriggerArchive)))
-	mux.HandleFunc("GET /api/v1/vendors", s.requireAuth(s.handleListVendors))
-	mux.HandleFunc("POST /api/v1/vendors", s.requireAuth(s.handleUpsertVendor))
-	mux.HandleFunc("GET /api/v1/targets", s.requireAuth(s.handleListTargets))
-	mux.HandleFunc("GET /api/v1/diffs", s.requireAuth(s.handleListDiffs))
-	mux.HandleFunc("GET /api/v1/metrics", s.requireAuth(s.handleListMetrics))
-	mux.HandleFunc("POST /api/v1/diffs/{diff_id}/ack", s.requireAuth(s.handleAckDiff))
-	mux.HandleFunc("GET /api/v1/snapshots/{target_id}/latest", s.requireAuth(s.handleLatestSnapshot))
+	mux.HandleFunc("POST /api/v1/trigger/collect", s.rateLimit(10, time.Minute, s.requireAuth(s.corsMiddleware(s.handleTriggerCollect))))
+	mux.HandleFunc("POST /api/v1/trigger/archive", s.rateLimit(5, time.Minute, s.requireAuth(s.corsMiddleware(s.handleTriggerArchive))))
+	mux.HandleFunc("GET /api/v1/vendors", s.requireAuth(s.corsMiddleware(s.handleListVendors)))
+	mux.HandleFunc("POST /api/v1/vendors", s.requireAuth(s.corsMiddleware(s.handleUpsertVendor)))
+	mux.HandleFunc("GET /api/v1/targets", s.requireAuth(s.corsMiddleware(s.handleListTargets)))
+	mux.HandleFunc("GET /api/v1/diffs", s.requireAuth(s.corsMiddleware(s.handleListDiffs)))
+	mux.HandleFunc("GET /api/v1/metrics", s.requireAuth(s.corsMiddleware(s.handleListMetrics)))
+	mux.HandleFunc("POST /api/v1/diffs/{diff_id}/ack", s.requireAuth(s.corsMiddleware(s.handleAckDiff)))
+	mux.HandleFunc("GET /api/v1/snapshots/{target_id}/latest", s.requireAuth(s.corsMiddleware(s.handleLatestSnapshot)))
 }
 
 // requireSession ensures a valid session cookie exists; redirects to /login otherwise.
