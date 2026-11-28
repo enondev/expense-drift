@@ -447,7 +447,8 @@ func (s *Server) handleListDiffs(w http.ResponseWriter, r *http.Request) {
 			  LIMIT 50`,
 	})
 	if err != nil {
-		jsonResponse(w, 500, map[string]string{"error": err.Error()})
+		s.logger.Error("failed to list diffs", "error", err)
+		jsonResponse(w, 200, map[string]any{"diffs": []any{}})
 		return
 	}
 	var diffs []map[string]interface{}
