@@ -119,7 +119,7 @@ func NewServer(cfg storage.Config, d1 *storage.D1Client, kv *storage.KVClient, f
 		adminUser:     getEnv("ADMIN_USER", "admin"),
 		adminPassword: getEnv("ADMIN_PASSWORD", "change_me"),
 		logger:        slog.Default(),
-		corsOrigin:    getEnv("CORS_ALLOWED_ORIGIN", "*"),
+		corsOrigin:    getEnv("CORS_ALLOWED_ORIGIN", ""),
 	}
 }
 
@@ -144,15 +144,18 @@ func setProcessGetenv(fn func(string) string) {
 }
 
 // corsMiddleware sets CORS headers and handles OPTIONS preflight requests.
-// Allowed origin is configurable via CORS_ALLOWED_ORIGIN env var (defaults to "*").
+// Allowed origin is configurable via CORS_ALLOWED_ORIGIN env var.
+// If unset, the request's Origin header is echoed back (required when
+// credentials are included — wildcard '*' is not allowed with credentials).
 func (s *Server) corsMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		origin := s.corsOrigin
-		if origin == "" {
-			origin = r.Header.Get("Origin")
+		origin := r.Header.Get("Origin")
+		allowedOrigin := s.corsOrigin
+		if allowedOrigin == "" {
+			allowedOrigin = origin // echo request origin for cross-origin credentials
 		}
-		if origin != "" {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
+		if allowedOrigin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", allowedOrigin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept")
