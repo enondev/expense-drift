@@ -46,6 +46,7 @@
         <tbody id="vendors-table-body"></tbody>
       </table>
       <p id="vendors-empty" class="py-4 text-gray-500 text-center hidden">No vendors found.</p>
+      <p id="vendors-error" class="py-4 text-red-700 text-center hidden"></p>
     </div>
   </div>
 
@@ -78,6 +79,9 @@
           </tr>
         `).join("");
       } catch (e) {
+        const el = document.getElementById("vendors-error");
+        el.textContent = "Failed to load vendors: " + e.message;
+        el.classList.remove("hidden");
         console.error("Failed to load vendors:", e);
       }
     }
