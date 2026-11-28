@@ -47,6 +47,7 @@
         <tbody id="targets-table-body"></tbody>
       </table>
       <p id="targets-empty" class="py-4 text-gray-500 text-center hidden">No targets found.</p>
+      <p id="targets-error" class="py-4 text-red-700 text-center hidden"></p>
     </div>
   </div>
 
@@ -80,6 +81,9 @@
           </tr>
         `).join("");
       } catch (e) {
+        const el = document.getElementById("targets-error");
+        el.textContent = "Failed to load targets: " + e.message;
+        el.classList.remove("hidden");
         console.error("Failed to load targets:", e);
       }
     }

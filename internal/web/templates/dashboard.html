@@ -25,22 +25,23 @@
   </nav>
 
   <div class="max-w-7xl mx-auto py-6 px-4">
+    <!-- API connectivity status banner -->
+    <div id="api-status" class="mb-4 p-3 rounded text-sm hidden"></div>
+
     <div class="mb-6 flex justify-between items-start gap-4">
       <div>
         <h1 class="text-2xl font-bold">Dashboard</h1>
         <p class="text-gray-600">Shadow inflation monitoring control plane</p>
       </div>
       <div class="flex gap-2">
-        <button hx-post="/api/v1/trigger/collect"
-                hx-target="#collect-result"
-                hx-indicator="#collect-spinner"
-                class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 disabled:opacity-50">
+        <button id="btn-collect"
+                onclick="triggerCollect()"
+                class="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed">
           Run Collection
         </button>
-        <button hx-post="/api/v1/trigger/archive"
-                hx-target="#archive-result"
-                hx-indicator="#archive-spinner"
-                class="bg-green-600 text-white px-4 py-2 rounded hover:bg-green-700 disabled:opacity-50">
+        <button id="btn-archive"
+                onclick="triggerArchive()"
+                class="bg-green-600 text-white px-4 py-2 rounded hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed">
           Archive Cold
         </button>
         <span id="collect-spinner" class="htmx-request hidden">…</span>
@@ -50,6 +51,8 @@
 
     <div id="collect-result" class="mb-4 p-3 bg-gray-100 rounded text-sm text-gray-700 hidden"></div>
     <div id="archive-result" class="mb-4 p-3 bg-gray-100 rounded text-sm text-gray-700 hidden"></div>
+
+    <div id="error-toast" class="mb-4 p-3 bg-red-50 border border-red-200 rounded text-red-700 text-sm hidden"></div>
 
     <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
       <div class="bg-white p-4 rounded border border-gray-200">
@@ -96,35 +99,72 @@
     // Leave unset for local dev (relative fetch to same origin).
     window.EXPENSEDRIFT_API_BASE = window.EXPENSEDRIFT_API_BASE || "";
 
-    function severityColor(sev) {
-      switch (sev) {
-        case 5: return "bg-red-100 text-red-700";
-        case 4: return "bg-orange-100 text-orange-700";
-        case 3: return "bg-yellow-100 text-yellow-700";
-      default: return "bg-gray-100 text-gray-700";
-    }
-    }
-
     // API base URL — override for production deployment (e.g. Render/SnapDeploy).
     // Leave empty for local dev (relative fetch to same origin).
     const API_BASE = window.EXPENSEDRIFT_API_BASE || "";
 
+    const apiStatusEl = document.getElementById("api-status");
+    const errorToastEl = document.getElementById("error-toast");
+
+    function showStatus(ok, msg) {
+      apiStatusEl.classList.remove("hidden", "bg-green-100", "text-green-700", "bg-red-100", "text-red-700", "bg-amber-100", "text-amber-700");
+      if (ok) {
+        apiStatusEl.classList.add("bg-green-100", "text-green-700");
+        apiStatusEl.textContent = "API online" + (msg ? ": " + msg : "");
+      } else {
+        apiStatusEl.classList.add("bg-red-100", "text-red-700");
+        apiStatusEl.textContent = "API unreachable" + (msg ? ": " + msg : "");
+      }
+    }
+
+    function showError(msg) {
+      errorToastEl.classList.remove("hidden");
+      errorToastEl.textContent = msg;
+      setTimeout(() => { errorToastEl.classList.add("hidden"); }, 8000);
+    }
+
+    function setLoading(btnId, loading) {
+      const btn = document.getElementById(btnId);
+      if (!btn) return;
+      btn.disabled = loading;
+      if (loading) {
+        btn.classList.add("opacity-50", "cursor-not-allowed");
+      } else {
+        btn.classList.remove("opacity-50", "cursor-not-allowed");
+      }
+    }
+
+    async function fetchJson(path) {
+      const res = await fetch(`${API_BASE}${path}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    }
+
+    async function checkApi() {
+      try {
+        await fetchJson("/api/v1/metrics");
+        showStatus(true);
+      } catch (e) {
+        showStatus(false, e.message);
+      }
+    }
+
     async function loadMetrics() {
       try {
-        const res = await fetch(`${API_BASE}/api/v1/metrics`);
-        const data = await res.json();
+        const data = await fetchJson("/api/v1/metrics");
         document.getElementById("metric-vendors").textContent = data.vendor_count ?? 0;
         document.getElementById("metric-diffs").textContent = data.diff_count ?? 0;
         document.getElementById("metric-snapshots").textContent = data.snapshot_count ?? 0;
+        showStatus(true);
       } catch (e) {
-        console.error("Failed to load metrics:", e);
+        showStatus(false, e.message);
+        showError("Failed to load metrics: " + e.message);
       }
     }
 
     async function loadDiffs() {
       try {
-        const res = await fetch(`${API_BASE}/api/v1/diffs`);
-        const data = await res.json();
+        const data = await fetchJson("/api/v1/diffs");
         const diffs = data.diffs || [];
         const tbody = document.getElementById("diffs-table-body");
         const empty = document.getElementById("diffs-empty");
@@ -153,8 +193,10 @@
             </tr>
           `;
         }).join("");
+        showStatus(true);
       } catch (e) {
-        console.error("Failed to load diffs:", e);
+        showStatus(false, e.message);
+        showError("Failed to load diffs: " + e.message);
       }
     }
 
@@ -165,14 +207,65 @@
           loadDiffs();
           loadMetrics();
         } else {
-          alert("Failed to acknowledge diff");
+          showError("Failed to acknowledge diff (HTTP " + res.status + ")");
         }
       } catch (e) {
-        console.error("Failed to ack diff:", e);
+        showError("Failed to acknowledge diff: " + e.message);
+      }
+    }
+
+    async function triggerCollect() {
+      setLoading("btn-collect", true);
+      try {
+        const res = await fetch(`${API_BASE}/api/v1/trigger/collect`, { method: "POST" });
+        const el = document.getElementById("collect-result");
+        el.classList.remove("hidden");
+        if (res.ok) {
+          const data = await res.json();
+          el.textContent = "Collection started: " + JSON.stringify(data);
+          el.className = "mb-4 p-3 bg-green-100 border border-green-200 rounded text-green-700 text-sm";
+        } else {
+          el.textContent = "Collection failed (HTTP " + res.status + ")";
+          el.className = "mb-4 p-3 bg-red-100 border border-red-200 rounded text-red-700 text-sm";
+        }
+      } catch (e) {
+        const el = document.getElementById("collect-result");
+        el.classList.remove("hidden");
+        el.textContent = "Collection failed: " + e.message;
+        el.className = "mb-4 p-3 bg-red-100 border border-red-200 rounded text-red-700 text-sm";
+        showError("Collection failed: " + e.message);
+      } finally {
+        setLoading("btn-collect", false);
+      }
+    }
+
+    async function triggerArchive() {
+      setLoading("btn-archive", true);
+      try {
+        const res = await fetch(`${API_BASE}/api/v1/trigger/archive`, { method: "POST" });
+        const el = document.getElementById("archive-result");
+        el.classList.remove("hidden");
+        if (res.ok) {
+          const data = await res.json();
+          el.textContent = "Archive started: " + JSON.stringify(data);
+          el.className = "mb-4 p-3 bg-green-100 border border-green-200 rounded text-green-700 text-sm";
+        } else {
+          el.textContent = "Archive failed (HTTP " + res.status + ")";
+          el.className = "mb-4 p-3 bg-red-100 border border-red-200 rounded text-red-700 text-sm";
+        }
+      } catch (e) {
+        const el = document.getElementById("archive-result");
+        el.classList.remove("hidden");
+        el.textContent = "Archive failed: " + e.message;
+        el.className = "mb-4 p-3 bg-red-100 border border-red-200 rounded text-red-700 text-sm";
+        showError("Archive failed: " + e.message);
+      } finally {
+        setLoading("btn-archive", false);
       }
     }
 
     document.addEventListener("DOMContentLoaded", () => {
+      checkApi();
       loadMetrics();
       loadDiffs();
     });
