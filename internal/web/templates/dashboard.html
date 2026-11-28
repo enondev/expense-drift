@@ -28,6 +28,33 @@
     <!-- API connectivity status banner -->
     <div id="api-status" class="mb-4 p-3 rounded text-sm hidden"></div>
 
+    <!-- Login modal (shown when not authenticated) -->
+    <div id="login-modal" class="fixed inset-0 z-50 flex items-center justify-center hidden">
+      <div class="fixed inset-0 bg-black bg-opacity-50"></div>
+      <div class="bg-white p-6 rounded shadow-lg max-w-md w-full mx-4">
+        <h3 class="text-lg font-bold mb-4">Sign in</h3>
+        <form id="login-form-modal" class="space-y-3">
+          <div>
+            <label class="block text-sm font-medium text-gray-700 mb-1">Username</label>
+            <input type="text" name="username" required
+                   class="w-full px-3 py-2 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+                   placeholder="admin">
+          </div>
+          <div>
+            <label class="block text-sm font-medium text-gray-700 mb-1">Password</label>
+            <input type="password" name="password" required
+                   class="w-full px-3 py-2 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+                   placeholder="••••••••">
+          </div>
+          <div id="login-error-modal" class="text-sm text-red-600 hidden">Invalid credentials</div>
+          <div class="flex gap-2">
+            <button type="submit" class="flex-1 bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700">Sign in</button>
+            <button type="button" onclick="closeLogin()" class="flex-1 bg-gray-200 text-gray-700 px-4 py-2 rounded hover:bg-gray-300">Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
     <div class="mb-6 flex justify-between items-start gap-4">
       <div>
         <h1 class="text-2xl font-bold">Dashboard</h1>
@@ -105,23 +132,70 @@
 
     const apiStatusEl = document.getElementById("api-status");
     const errorToastEl = document.getElementById("error-toast");
+    const loginModalEl = document.getElementById("login-modal");
+    const loginFormEl = document.getElementById("login-form-modal");
+    const loginErrorEl = document.getElementById("login-error-modal");
+    const btnCollect = document.getElementById("btn-collect");
+    const btnArchive = document.getElementById("btn-archive");
 
-    function showStatus(ok, msg) {
-      apiStatusEl.classList.remove("hidden", "bg-green-100", "text-green-700", "bg-red-100", "text-red-700", "bg-amber-100", "text-amber-700");
-      if (ok) {
-        apiStatusEl.classList.add("bg-green-100", "text-green-700");
-        apiStatusEl.textContent = "API online" + (msg ? ": " + msg : "");
+    let isAuthenticated = false;
+
+    function setButtonsEnabled(enabled) {
+      btnCollect.disabled = !enabled;
+      btnArchive.disabled = !enabled;
+      if (enabled) {
+        btnCollect.classList.remove("opacity-50", "cursor-not-allowed");
+        btnArchive.classList.remove("opacity-50", "cursor-not-allowed");
       } else {
-        apiStatusEl.classList.add("bg-red-100", "text-red-700");
-        apiStatusEl.textContent = "API unreachable" + (msg ? ": " + msg : "");
+        btnCollect.classList.add("opacity-50", "cursor-not-allowed");
+        btnArchive.classList.add("opacity-50", "cursor-not-allowed");
       }
     }
 
-    function showError(msg) {
-      errorToastEl.classList.remove("hidden");
-      errorToastEl.textContent = msg;
-      setTimeout(() => { errorToastEl.classList.add("hidden"); }, 8000);
+    function showLogin() {
+      loginModalEl.classList.remove("hidden");
+      loginErrorEl.classList.add("hidden");
+      loginFormEl.reset();
     }
+
+    function closeLogin() {
+      loginModalEl.classList.add("hidden");
+    }
+
+    async function doLogin() {
+      const formData = new FormData(loginFormEl);
+      const username = formData.get("username");
+      const password = formData.get("password");
+
+      try {
+        const res = await fetch(`${API_BASE}/login`, {
+          method: "POST",
+          credentials: "include",
+          headers: {
+            "Authorization": "Basic " + btoa(username + ":" + password),
+            "Accept": "application/json",
+          },
+        });
+
+        if (res.ok) {
+          closeLogin();
+          isAuthenticated = true;
+          setButtonsEnabled(true);
+          checkApi();
+          loadMetrics();
+          loadDiffs();
+        } else {
+          loginErrorEl.classList.remove("hidden");
+        }
+      } catch (e) {
+        loginErrorEl.classList.remove("hidden");
+      }
+    }
+
+    loginFormEl.addEventListener("submit", (e) => {
+      e.preventDefault();
+      doLogin();
+    });
 
     function setLoading(btnId, loading) {
       const btn = document.getElementById(btnId);
@@ -144,8 +218,15 @@
       try {
         await fetchJson("/api/v1/metrics");
         showStatus(true);
+        isAuthenticated = true;
+        setButtonsEnabled(true);
       } catch (e) {
         showStatus(false, e.message);
+        if (e.message.includes("401")) {
+          isAuthenticated = false;
+          setButtonsEnabled(false);
+          showLogin();
+        }
       }
     }
 
@@ -156,8 +237,15 @@
         document.getElementById("metric-diffs").textContent = data.diff_count ?? 0;
         document.getElementById("metric-snapshots").textContent = data.snapshot_count ?? 0;
         showStatus(true);
+        isAuthenticated = true;
+        setButtonsEnabled(true);
       } catch (e) {
         showStatus(false, e.message);
+        if (e.message.includes("401")) {
+          isAuthenticated = false;
+          setButtonsEnabled(false);
+          showLogin();
+        }
         showError("Failed to load metrics: " + e.message);
       }
     }
@@ -194,8 +282,15 @@
           `;
         }).join("");
         showStatus(true);
+        isAuthenticated = true;
+        setButtonsEnabled(true);
       } catch (e) {
         showStatus(false, e.message);
+        if (e.message.includes("401")) {
+          isAuthenticated = false;
+          setButtonsEnabled(false);
+          showLogin();
+        }
         showError("Failed to load diffs: " + e.message);
       }
     }
