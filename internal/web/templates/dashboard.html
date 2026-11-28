@@ -15,11 +15,11 @@
     <div class="max-w-7xl mx-auto flex justify-between items-center">
       <div class="font-bold text-lg">ExpenseDrift</div>
       <div class="flex gap-4">
-        <a href="/" class="text-blue-600 hover:text-blue-800 font-semibold">Dashboard</a>
-        <a href="/diffs" class="text-blue-600 hover:text-blue-800">Diffs</a>
-        <a href="/vendors" class="text-blue-600 hover:text-blue-800">Vendors</a>
-        <a href="/targets" class="text-blue-600 hover:text-blue-800">Targets</a>
-        <a href="/logout" class="px-3 py-2 text-sm bg-red-100 text-red-700 rounded hover:bg-red-200">Logout</a>
+        <a href="${BASE_PATH}" class="text-blue-600 hover:text-blue-800 font-semibold">Dashboard</a>
+        <a href="${BASE_PATH}/diffs" class="text-blue-600 hover:text-blue-800">Diffs</a>
+        <a href="${BASE_PATH}/vendors" class="text-blue-600 hover:text-blue-800">Vendors</a>
+        <a href="${BASE_PATH}/targets" class="text-blue-600 hover:text-blue-800">Targets</a>
+        <a href="${BASE_PATH}/logout" class="px-3 py-2 text-sm bg-red-100 text-red-700 rounded hover:bg-red-200">Logout</a>
       </div>
     </div>
   </nav>
@@ -129,6 +129,10 @@
     // API base URL — override for production deployment (e.g. Render/SnapDeploy).
     // Leave empty for local dev (relative fetch to same origin).
     const API_BASE = window.EXPENSEDRIFT_API_BASE || "";
+
+    // Site base path — set to "/expense-drift" for GitHub Pages project sites,
+    // empty string "" for root domains or local dev.
+    const BASE_PATH = window.EXPENSEDRIFT_BASE_PATH || "";
 
     const apiStatusEl = document.getElementById("api-status");
     const errorToastEl = document.getElementById("error-toast");

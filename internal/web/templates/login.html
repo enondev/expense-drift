@@ -48,6 +48,9 @@
     window.EXPENSEDRIFT_API_BASE = window.EXPENSEDRIFT_API_BASE || "";
     const API_BASE = window.EXPENSEDRIFT_API_BASE;
 
+    window.EXPENSEDRIFT_BASE_PATH = window.EXPENSEDRIFT_BASE_PATH || "";
+    const BASE_PATH = window.EXPENSEDRIFT_BASE_PATH;
+
     document.getElementById("login-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const formData = new FormData(e.target);
@@ -65,7 +68,7 @@
         });
 
         if (res.ok) {
-          window.location.href = "/";
+          window.location.href = BASE_PATH;
         } else {
           document.getElementById("login-error").classList.remove("hidden");
         }
