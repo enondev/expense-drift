@@ -44,23 +44,23 @@ jobs:
 
       - name: Apply D1 schema migration
         env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           unset CF_ACCOUNT_ID CF_API_TOKEN
-          wrangler d1 execute expensedrift --remote --file=./migrations/schema.sql
+          wrangler d1 execute expense-drift --remote --file=./migrations/schema.sql
 
       - name: Seed vendors and targets (if manifest empty)
         env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           unset CF_ACCOUNT_ID CF_API_TOKEN
-          wrangler d1 execute expensedrift --remote --file=./migrations/seeds.sql
+          wrangler d1 execute expense-drift --remote --file=./migrations/seeds.sql
 
       - name: Run headless collection
         env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CF_D1_DATABASE_ID }}
           CLOUDFLARE_KV_NAMESPACE_ID: ${{ secrets.CF_KV_NAMESPACE_ID }}
