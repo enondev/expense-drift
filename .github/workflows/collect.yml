@@ -62,8 +62,8 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CF_D1_DATABASE_ID }}
-          CLOUDFLARE_KV_NAMESPACE_ID: ${{ secrets.CF_KV_NAMESPACE_ID }}
+          CLOUDFLARE_D1_DATABASE_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
+          CLOUDFLARE_KV_NAMESPACE_ID: ${{ secrets.CLOUDFLARE_KV_NAMESPACE_ID }}
           LLM_PROVIDER: ${{ secrets.LLM_PROVIDER || 'local' }}
           LLM_BASE_URL: ${{ secrets.LLM_BASE_URL || 'http://127.0.0.1' }}
           LLM_MODEL: ${{ secrets.LLM_MODEL || 'qwen2.5:7b-instruct' }}
