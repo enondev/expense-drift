@@ -126,7 +126,7 @@ type Config struct {
 func FromEnv() Config {
 	return Config{
 		CFAccountID:     getEnv("CF_ACCOUNT_ID", ""),
-		CFAPIToken:      getEnv("CF_API_TOKEN", ""),
+		CFAPIToken:      getEnv("CLOUDFLARE_API_TOKEN", ""),
 		CFD1DatabaseID:  getEnv("CF_D1_DATABASE_ID", ""),
 		CFKVNamespaceID: getEnv("CF_KV_NAMESPACE_ID", ""),
 		S3Endpoint:      getEnv("S3_ENDPOINT", ""),

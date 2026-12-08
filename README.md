@@ -94,7 +94,7 @@ Create a `.env` file with the secrets needed for local development:
 ```bash
 # Cloudflare D1 & KV (required for collector)
 CF_ACCOUNT_ID="your_cloudflare_account_id"
-CF_API_TOKEN="your_cloudflare_api_token"
+CLOUDFLARE_API_TOKEN="your_cloudflare_api_token"
 CF_D1_DATABASE_ID="your_d1_database_id"
 CF_KV_NAMESPACE_ID="your_kv_namespace_id"
 

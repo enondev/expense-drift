@@ -11,7 +11,7 @@ ExpenseDrift is configured entirely via environment variables. Create a `.env` f
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `CF_ACCOUNT_ID` | yes | — | Cloudflare account ID |
-| `CF_API_TOKEN` | yes | — | Cloudflare API token (used as Bearer auth for D1/KV) |
+| `CLOUDFLARE_API_TOKEN` | yes | — | Cloudflare API token (used as Bearer auth for D1/KV) |
 | `CF_D1_DATABASE_ID` | yes | — | Cloudflare D1 database ID |
 | `CF_KV_NAMESPACE_ID` | yes | — | Cloudflare KV namespace ID |
 | `LLM_PROVIDER` | no | `local` | `local`, `byok`, or `off` |
@@ -32,7 +32,7 @@ Create `.env` locally:
 ```bash
 # Cloudflare D1 & KV
 CF_ACCOUNT_ID="..."
-CF_API_TOKEN="..."
+CLOUDFLARE_API_TOKEN="..."
 CF_D1_DATABASE_ID="..."
 CF_KV_NAMESPACE_ID="..."
 
@@ -159,7 +159,7 @@ curl -i https://<your-app>.snapdeploy.app/healthz
 
 **Required GitHub Actions secrets:**
 - `CF_ACCOUNT_ID`
-- `CF_API_TOKEN`
+- `CLOUDFLARE_API_TOKEN`
 - `CF_D1_DATABASE_ID`
 - `CF_KV_NAMESPACE_ID`
 - `LLM_PROVIDER` (optional, default `local`)
