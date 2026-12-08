@@ -125,10 +125,10 @@ type Config struct {
 // FromEnv loads configuration from environment variables.
 func FromEnv() Config {
 	return Config{
-		CFAccountID:     getEnv("CF_ACCOUNT_ID", ""),
+		CFAccountID:     getEnv("CLOUDFLARE_ACCOUNT_ID", ""),
 		CFAPIToken:      getEnv("CLOUDFLARE_API_TOKEN", ""),
-		CFD1DatabaseID:  getEnv("CF_D1_DATABASE_ID", ""),
-		CFKVNamespaceID: getEnv("CF_KV_NAMESPACE_ID", ""),
+		CFD1DatabaseID:  getEnv("CLOUDFLARE_D1_DATABASE_ID", ""),
+		CFKVNamespaceID: getEnv("CLOUDFLARE_KV_NAMESPACE_ID", ""),
 		S3Endpoint:      getEnv("S3_ENDPOINT", ""),
 		S3Bucket:        getEnv("S3_BUCKET", ""),
 		S3AccessKeyID:   getEnv("S3_ACCESS_KEY_ID", ""),

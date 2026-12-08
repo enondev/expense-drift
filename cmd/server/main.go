@@ -41,7 +41,7 @@ func main() {
 	// Validate required configuration.
 	if cfg.CFAccountID == "" || cfg.CFAPIToken == "" || cfg.CFD1DatabaseID == "" {
 		log.Error("missing required configuration",
-			"missing", []string{"CF_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "CF_D1_DATABASE_ID"})
+			"missing", []string{"CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_D1_DATABASE_ID"})
 		os.Exit(1)
 	}
 

@@ -1,0 +1,10 @@
+{
+  "updated_at": "2026-11-24T17:00:00Z",
+  "targets": {
+    "vercel:pricing": {
+      "raw": "a94a8fe5...",
+      "sem": "3b1d9c02...",
+      "comp": "8f7e12a4..."
+    }
+  }
+}

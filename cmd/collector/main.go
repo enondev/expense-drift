@@ -45,7 +45,7 @@ func main() {
 
 	cfg := storage.FromEnv()
 	if cfg.CFAccountID == "" || cfg.CFAPIToken == "" || cfg.CFD1DatabaseID == "" {
-		fmt.Fprintln(os.Stderr, "error: CF_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and CF_D1_DATABASE_ID are required")
+		fmt.Fprintln(os.Stderr, "error: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and CLOUDFLARE_D1_DATABASE_ID are required")
 		os.Exit(1)
 	}
 

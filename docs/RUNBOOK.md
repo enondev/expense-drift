@@ -10,10 +10,10 @@ ExpenseDrift is configured entirely via environment variables. Create a `.env` f
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `CF_ACCOUNT_ID` | yes | — | Cloudflare account ID |
+| `CLOUDFLARE_ACCOUNT_ID` | yes | — | Cloudflare account ID |
 | `CLOUDFLARE_API_TOKEN` | yes | — | Cloudflare API token (used as Bearer auth for D1/KV) |
-| `CF_D1_DATABASE_ID` | yes | — | Cloudflare D1 database ID |
-| `CF_KV_NAMESPACE_ID` | yes | — | Cloudflare KV namespace ID |
+| `CLOUDFLARE_D1_DATABASE_ID` | yes | — | Cloudflare D1 database ID |
+| `CLOUDFLARE_KV_NAMESPACE_ID` | yes | — | Cloudflare KV namespace ID |
 | `LLM_PROVIDER` | no | `local` | `local`, `byok`, or `off` |
 | `LLM_BASE_URL` | no | `http://127.0.0.1` | Local OpenAI-compatible endpoint (Ollama / llama.cpp) |
 | `LLM_MODEL` | no | `qwen2.5:7b-instruct` | LLM model name |
@@ -31,10 +31,10 @@ Create `.env` locally:
 
 ```bash
 # Cloudflare D1 & KV
-CF_ACCOUNT_ID="..."
+CLOUDFLARE_ACCOUNT_ID="..."
 CLOUDFLARE_API_TOKEN="..."
-CF_D1_DATABASE_ID="..."
-CF_KV_NAMESPACE_ID="..."
+CLOUDFLARE_D1_DATABASE_ID="..."
+CLOUDFLARE_KV_NAMESPACE_ID="..."
 
 # LLM Extraction
 LLM_PROVIDER="local"
@@ -158,10 +158,10 @@ curl -i https://<your-app>.snapdeploy.app/healthz
 `cmd/collector` runs on a schedule via GitHub Actions so collection runs hands-free without keeping a container awake 24/7. See `.github/workflows/collect.yml`.
 
 **Required GitHub Actions secrets:**
-- `CF_ACCOUNT_ID`
+- `CLOUDFLARE_ACCOUNT_ID`
 - `CLOUDFLARE_API_TOKEN`
-- `CF_D1_DATABASE_ID`
-- `CF_KV_NAMESPACE_ID`
+- `CLOUDFLARE_D1_DATABASE_ID`
+- `CLOUDFLARE_KV_NAMESPACE_ID`
 - `LLM_PROVIDER` (optional, default `local`)
 - `LLM_BASE_URL` (optional, default `http://127.0.0.1`)
 - `LLM_MODEL` (optional, default `gpt-oss-20b`)

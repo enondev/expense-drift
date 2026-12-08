@@ -93,10 +93,10 @@ Create a `.env` file with the secrets needed for local development:
 
 ```bash
 # Cloudflare D1 & KV (required for collector)
-CF_ACCOUNT_ID="your_cloudflare_account_id"
+CLOUDFLARE_ACCOUNT_ID="your_cloudflare_account_id"
 CLOUDFLARE_API_TOKEN="your_cloudflare_api_token"
-CF_D1_DATABASE_ID="your_d1_database_id"
-CF_KV_NAMESPACE_ID="your_kv_namespace_id"
+CLOUDFLARE_D1_DATABASE_ID="your_d1_database_id"
+CLOUDFLARE_KV_NAMESPACE_ID="your_kv_namespace_id"
 
 # Control Plane Security (cmd/server)
 TRIGGER_SECRET="change_me_random_bearer_token"

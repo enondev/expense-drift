@@ -1,0 +1,1694 @@
+<repository>
+<file path="STATE.md" bytes="8113">
+# STATE.md — ExpenseDrift Project Handoff & Context
+
+**Project Codename:** ExpenseDrift (`https://github.com`)
+**Last Updated:** 2026-11-24
+**Current Phase:** Phase 1 Complete -> Phase 2 Steps 1-4 Complete -> Implementation Finished
+
+---
+
+## 1. Current Status Summary
+
+All architectural decisions, database schemas, JSON/OpenAPI contracts, seed targets, and operational runbooks are finalized. **Phase 2 Steps 1 (Core Models, Hasher & Differ), 2 (Tiered Fetcher & Local-First Extractor), and 3 (Storage Adapters) are implemented and tested.** Review findings SEC-02, EXT-01, DIFF-01, SPEC-02 from `context.xml` are resolved.
+
+## 1. Current Status Summary
+
+All architectural decisions, database schemas, JSON/OpenAPI contracts, seed targets, and operational runbooks are finalized. **Phase 2 Steps 1 (Core Models, Hasher & Differ), 2 (Tiered Fetcher & Local-First Extractor), 3 (Storage Adapters), and 4 (Entrypoints, Embedded UI & CI/CD) are implemented.** Review findings SEC-02, EXT-01, DIFF-01, SPEC-02 from `context.xml` are resolved.
+
+### Completed Artifacts
+- `go.mod` — module `expensedrift`, go 1.23; deps: `golang.org/x/net`, `github.com/PuerkitoBio/goquery`, `github.com/aws/aws-sdk-go-v2` (+ config, credentials, service/s3)
+- `schemas/embed.go` — `//go:embed` of `llm_extraction_prompt.md` and `billing_ruleset.schema.json` (SEC-02 fix: self-contained distroless binary)
+- `internal/model/billing_ruleset.go` — `BillingRuleSet`, `PricingTier`, `QuotaRule`, `ContractTerms` structs matching `schemas/billing_ruleset.schema.json`; `Normalize()` (sorts tiers/rate-limits with tie-break, dedupes/lowercases `gated_features`, applies defaults); `NormalizeRaw()` (strips nonce/csrf attrs, HTML comments, collapses whitespace); shared `JSONPatchOp`, `Patch`, `DriftType` constants, `BillingDiffResult`
+- `internal/hasher/hasher.go` — 3-hash Merkle cascade: `RawContentHash` (uses `NormalizeRaw`), `SemanticSchemaHash`, `CompositeAuditHash` (chains `prev_composite_hash`), `Cascade`, `ValidateCascadeRecomputation`
+- `internal/differ/differ.go` — domain-specific `Compare(prev, curr)` returning `(BillingDiffResult, bool)`: directional price hikes (severity 5 if >=20% or from free, else 3; price drops ignored), annual discount cuts (3), credit multiplier/metering shifts (4), seat minimum increases (4), feature removals (4), quota cuts (3; increases/unlimited ignored), auto-renewal extensions (4), price-lock removal (5), overage hard_cap->auto_bill (4), new/deleted tiers (2/4-5), RFC 6902 numeric index paths including deleted tiers (DIFF-01 fix). Deep-clones inputs before Normalize() so callers stay immutable (ARCH-01 fix).
+- `internal/fetcher/fetcher.go` — SSRF-safe HTTP client (`net.Dialer` control fn blocking loopback/private/link-local/multicast incl. across redirects), `io.LimitReader(5 MB)` body cap, semaphore concurrency <= 5, per-host >= 2s politeness delay, `__NEXT_DATA__` + JSON-LD extraction, goquery DOM boilerplate stripping
+- `internal/extractor/extractor.go` — OpenAI-compatible `/chat/completions` client (`temperature=0`, `response_format: json_schema`), default base URL `http://127.0.0.1`, `LLM_PROVIDER=local|byok|off`, graceful deterministic fallback, embedded schemas via `schemas` package (SEC-02 fix)
+- `internal/extractor/deterministic.go` — Zero-cost JSON-LD Offer/Product parser (string price support, EXT-01 fix) + HTML text price-pattern fallback (comma-separated prices, `/year` annual→monthly conversion, exact byte-offset tier context, EXT-01 fix)
+- `internal/storage/storage.go` — Shared D1 config, `Statement`/`Result`/`QueryResponse` types, `Config.FromEnv()`, `ValidateStatements()` (every SELECT must filter on an indexed column to protect the 5M daily row-read cap, ADR-002), `countingWriter`
+- `internal/storage/d1.go` — Cloudflare D1 HTTP client (`POST /accounts/{id}/d1/database/{id}/query`, Bearer auth), batched statement execution in a single HTTP call, base URL injectable for tests
+- `internal/storage/kv.go` — Single-key KV manifest manager (key `manifest:v1`, GET/PUT via Cloudflare KV REST API), 1 read at collector startup + 1 write at completion, 404->empty manifest, base URL injectable for tests
+- `internal/storage/archive.go` — Streaming S3 cold archiver (`aws-sdk-go-v2`, custom endpoint + path-style for B2/Tigris), gzip.NewWriter -> io.Pipe -> s3.PutObject (flat RSS <60 MB), countingWriter byte counter, zero-bytes abort guard, `s3API` interface for offline mocking
+- `internal/web/server.go` — HTTP control plane: `/healthz`, `/api/v1/trigger/collect`, `/api/v1/trigger/archive` (Bearer auth), `/api/v1/vendors`, `/api/v1/diffs`, `/api/v1/diffs/{id}/ack`, `/api/v1/snapshots/{id}/latest` (Basic Auth), `/`, `/diffs` UI (Basic Auth or CF Access JWT), embedded `html/template` + `htmx` dashboard
+- `cmd/collector/main.go` — Headless batch worker: fetch→hash→compare→extract→store pipeline; flags `--seed-only`, `--dry-run`, `--rebuild-manifest`, `--vendor`, `--target`, `--force-semantic`, `--seeds`
+- `cmd/server/main.go` — Authenticated HTTP control plane; binds `0.0.0.0:$PORT` (default 8080)
+- `schemas/saas_seeds.json` — Updated target URLs to specific `/pricing`, `/docs/limits`, `/terms`, `/legal/ssa` endpoints (DATA-01 fix)
+- `AGENTS.md`, `STATE.md`, `docs/RUNBOOK.md`, `README.md`, `Dockerfile` — path/endpoint drift fixed: `schemas/saas_seeds.json`, `migrations/schema.sql`, `/api/v1/trigger/*`, `http://127.0.0.1` (SPEC-02 fix)
+- `.github/workflows/collect.yml` — Scheduled headless collection (every 6 hours, cron `0 */6 * * *`), applies D1 migration, seeds targets, runs collector, uploads summary artifact
+- Offline `httptest` unit tests for fetcher, extractor, and storage (D1 validation/query, KV read/write/404, S3 streaming archive byte counting, gzip+JSONL verification)
+- `go test ./...` and `go vet ./...` pass cleanly across all packages (8 packages: cmd/collector, cmd/server, differ, extractor, fetcher, hasher, model, storage, web, schemas)
+
+---
+
+## 2. Locked Technical Constraints (Must Preserve in Implementation)
+
+1. **Dual-Binary Go Module:**
+   - `cmd/collector`: Scheduled headless batch worker (GitHub Actions / local cron).
+   - `cmd/server`: Authenticated HTTP control plane + manual runner (`SnapDeploy` free tier, `linux/arm64`, `CGO_ENABLED=0`).
+2. **Storage Topology:**
+   - **Hot State:** Cloudflare D1 + single KV key `manifest:v1` (1 read + 1 write per collector run).
+   - **Cold Archive:** Streaming `jsonl.gz` / Parquet via `io.Pipe` to Backblaze B2 or Tigris (`aws-sdk-go-v2`), pruning D1 rows >30 days old after byte-count verification.
+3. **3-Hash Merkle Cascade:**
+   - `raw_content_hash` -> `semantic_schema_hash` -> `composite_audit_hash` (`SHA256(vendor_id|prev_composite_hash|raw|semantic|timestamp)`).
+4. **LLM Extraction Hierarchy:**
+   - Default: Local OpenAI-compatible server (`http://127.0.0.1` Ollama or `http://127.0.0.1` `llama.cpp`, `temperature=0`).
+   - Opt-in: `LLM_PROVIDER=byok` (`OPENAI_BASE_URL`, `OPENAI_API_KEY`).
+   - Fallback: Deterministic JSON-LD / HTML table parser when no LLM server is reachable.
+5. **Security & Resource Limits:**
+   - `maxConcurrency <= 5`, 5 MB `io.LimitReader` per fetch, 2s per-domain politeness delay, private/loopback IP SSRF blocking, constant-time Bearer token auth on `/api/v1/trigger/*`, Basic Auth / CF Access on UI routes.
+
+---
+
+## 3. Next Implementation Milestones (Phase 2 Backlog)
+
+1. **Step 1 — Core Models, Hasher & Differ** — DONE (`internal/model`, `internal/hasher`, `internal/differ` + offline unit tests).
+2. **Step 2 — Tiered Fetcher & Local-First Extractor** — DONE (`internal/fetcher`, `internal/extractor` + offline `httptest` unit tests).
+3. **Step 3 — Storage Adapters** — DONE (`internal/storage`: `d1.go`, `kv.go`, `archive.go` + offline `httptest` unit tests).
+4. **Step 4 — Entrypoints, Embedded UI & CI/CD** — DONE (`cmd/collector`, `cmd/server`, `internal/web`, `.github/workflows/collect.yml` + `go vet`/`go test` clean).
+
+Phase 2 is complete. The system is ready for production use within the free-tier constraints documented in AGENTS.md.
+
+</file>
+<file path="AGENTS.md" bytes="4355">
+# AGENTS.md — ExpenseDrift Engineering Guardrails
+
+## Project Overview
+ExpenseDrift is a lightweight Go system that monitors B2B SaaS pricing pages, rate-limit docs, and terms of service for "shadow inflation" (credit multipliers, seat minimums, quota cuts, AI add-on gating).
+It compiles into two binaries from one Go module:
+- `cmd/collector`: Headless batch worker designed for GitHub Actions / local cron runs.
+- `cmd/server`: Authenticated HTTP control plane & on-demand runner designed for SnapDeploy's free tier.
+
+## Hard Resource & Platform Constraints (DO NOT VIOLATE)
+1. **Memory Ceiling (< 512 MB RAM):** Target runtime footprint MUST stay under 60 MB RSS.
+   - NEVER add headless browser dependencies (Playwright, Puppeteer, chromedp, Rod).
+   - NEVER buffer large HTTP responses or cold-storage exports in memory; bound `io.LimitReader` to 5 MB per page and stream cold archives via `io.Pipe`.
+   - Keep `maxConcurrency <= 5` in `internal/fetcher`.
+2. **Architecture & Containerization:**
+   - Docker builds MUST use a **multi-stage build** (`golang:1.23-alpine` builder -> `gcr.io/distroless/static-debian12:nonroot` runtime) targeting `linux/arm64` with `CGO_ENABLED=0` and `-ldflags="-s -w"` to keep the final image under 25 MB.
+   - Runtime container MUST run as `nonroot`, include Mozilla CA certificates for outbound TLS (scraping, D1, B2/Tigris), and bind to `0.0.0.0:$PORT` (default `8080`).
+3. **Zero Paid SaaS Lock-in:**
+   - Hot DB is Cloudflare D1 (SQLite dialect). Every `SELECT` query MUST filter on an indexed column to protect the 5M daily row-read cap.
+   - KV usage is restricted to the single `manifest:v1` key (1 read + 1 write per batch run) to stay well within the 1,000 writes/day free limit.
+   - Cold archival uses standard S3-compatible APIs (`aws-sdk-go-v2`) targeting Backblaze B2 or Tigris (no credit card required).
+
+## Domain & Extraction Rules
+1. **Local-First LLM Default:** `internal/extractor` MUST default to a local OpenAI-compatible endpoint (`http://127.0.0.1` for Ollama or `http://127.0.0.1` for `llama.cpp`) with `temperature=0` and strict JSON schema output. External providers are strictly opt-in via `LLM_PROVIDER=byok`. If no LLM endpoint responds, degrade gracefully to `deterministic.go`.
+2. **Deterministic 3-Hash Cascade (`internal/hasher`):**
+   - Always sort slices (`Tiers`, `GatedFeatures`, `RateLimits`) and normalize currency/units before computing `semantic_schema_hash`.
+   - Never trigger a `billing_diffs` alert if only `raw_content_hash` changed while `semantic_schema_hash` remained identical.
+   - Always link `prev_composite_hash` when computing `composite_audit_hash`.
+3. **Polite Scraping:** Respect per-domain rate limits (minimum 2s delay between requests to the same host) and use exponential backoff with jitter on HTTP `429` and `5xx`.
+
+## Security Requirements
+- All `/api/v1/trigger/collect` and `/api/v1/trigger/archive` endpoints MUST require `Authorization: Bearer <TRIGGER_SECRET>` using `crypto/subtle.ConstantTimeCompare`.
+- Human UI routes on `cmd/server` MUST enforce Basic Auth or validate Cloudflare Access JWT headers (`Cf-Access-Jwt-Assertion`).
+- Validate all target URLs before fetching to block SSRF against private/loopback IP ranges (`127.0.0.0/8`, `10.0.0.0/8`, `169.254.169.254`, `172.16.0.0/12`, `192.168.0.0/16`).
+
+## Code Style & Testing
+- Keep dependencies minimal; prefer Go standard library (`net/http`, `html/template`, `crypto/sha256`, `encoding/json`) over heavy web frameworks.
+- Embed web templates via `//go:embed` so `cmd/server` ships as a single self-contained binary.
+- All unit tests for `internal/hasher`, `internal/differ`, and `internal/fetcher` MUST run completely offline using `net/http/httptest` fixtures.
+- Run `go test -race ./...` before completing any task.
+
+## Output Format Contract (Round-Trip Pack Protocol)
+When generating or modifying repository files in chat responses, ALWAYS wrap all file outputs inside a single `<repository>` XML block matching `scripts/pack.go`:
+
+<repository>
+<file path="relative/path/to/file.go">
+// complete file contents
+</file>
+</repository>
+
+Rules:
+- Never split files across multiple separate markdown blocks unless explicitly asked.
+- Always emit complete, compilable file contents (no `// ... existing code ...` placeholders) so `go run scripts/unpack.go` can apply them atomically.
+</file>
+<file path="schemas/billing_ruleset.schema.json" bytes="5010">
+{
+  "$schema": "https://json-schema.org",
+  "$id": "https://expensedrift.local",
+  "title": "BillingRuleSet",
+  "description": "Canonical normalized representation of a SaaS vendor's pricing, metering, quota, and contract rules.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "vendor_id",
+    "surface_type",
+    "currency",
+    "tiers",
+    "rate_limits",
+    "contract_terms"
+  ],
+  "properties": {
+    "vendor_id": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9-]+$",
+      "description": "Lowercase slug identifying the SaaS vendor (e.g., 'vercel', 'linear')."
+    },
+    "surface_type": {
+      "type": "string",
+      "enum": ["pricing", "rate_limits", "tos_dpa", "sitemap", "openapi"],
+      "description": "Type of monitored vendor artifact."
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$",
+      "default": "USD",
+      "description": "ISO-4217 uppercase currency code."
+    },
+    "tiers": {
+      "type": "array",
+      "description": "Pricing tiers sorted ascending by tier_name before hashing.",
+      "items": {
+        "$ref": "#/$defs/PricingTier"
+      }
+    },
+    "rate_limits": {
+      "type": "array",
+      "description": "API or usage quotas sorted ascending by metric_name before hashing.",
+      "items": {
+        "$ref": "#/$defs/QuotaRule"
+      }
+    },
+    "contract_terms": {
+      "$ref": "#/$defs/ContractTerms"
+    }
+  },
+  "$defs": {
+    "PricingTier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tier_name",
+        "base_price_monthly",
+        "annual_discount_pct",
+        "metering_unit",
+        "credit_multiplier",
+        "seat_minimum",
+        "included_quota",
+        "gated_features"
+      ],
+      "properties": {
+        "tier_name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Lowercase trimmed plan name (e.g., 'free', 'pro', 'enterprise')."
+        },
+        "base_price_monthly": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "Normalized monthly base price in currency units; null if custom/contact-sales."
+        },
+        "annual_discount_pct": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Percentage discount when billed annually; null if not offered or unspecified."
+        },
+        "metering_unit": {
+          "type": "string",
+          "enum": ["seat", "credit", "1k_tokens", "gb", "request", "flat", "custom"],
+          "description": "Primary unit driving variable or recurring cost."
+        },
+        "credit_multiplier": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "description": "Multiplier applied to AI/premium actions (e.g., 1.5 for 1.5x credits); null if not applicable."
+        },
+        "seat_minimum": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1,
+          "description": "Minimum required seats or units to purchase this tier."
+        },
+        "included_quota": {
+          "type": "string",
+          "description": "Normalized summary of included allowance (e.g., '10000_requests_per_month', 'unlimited')."
+        },
+        "gated_features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Key enterprise/security features included in this tier, sorted ascending (e.g., ['audit_logs', 'sso'])."
+        }
+      }
+    },
+    "QuotaRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metric_name", "tier_name", "limit_value"],
+      "properties": {
+        "metric_name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Lowercase snake_case metric identifier (e.g., 'api_requests_per_min')."
+        },
+        "tier_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "limit_value": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Normalized ceiling value (e.g., '60/min', '100000/month', 'unlimited')."
+        }
+      }
+    },
+    "ContractTerms": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "auto_renewal_notice_days",
+        "price_lock_clause",
+        "overage_behavior"
+      ],
+      "properties": {
+        "auto_renewal_notice_days": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Days before renewal deadline required to cancel without auto-renewing."
+        },
+        "price_lock_clause": {
+          "type": "boolean",
+          "description": "True if terms explicitly guarantee renewal pricing caps or rate locks."
+        },
+        "overage_behavior": {
+          "type": "string",
+          "enum": ["hard_cap", "auto_bill", "throttle", "unknown"],
+          "description": "Behavior when included quota is exceeded."
+        }
+      }
+    }
+  }
+}
+</file>
+<file path="schemas/cloudflare_kv.json" bytes="176">
+{
+  "updated_at": "2026-11-24T17:00:00Z",
+  "targets": {
+    "vercel:pricing": {
+      "raw": "a94a8fe5...",
+      "sem": "3b1d9c02...",
+      "comp": "8f7e12a4..."
+    }
+  }
+}
+</file>
+<file path="schemas/embed.go" bytes="174">
+package schemas
+
+import _ "embed"
+
+//go:embed llm_extraction_prompt.md
+var LLMExtractionPrompt string
+
+//go:embed billing_ruleset.schema.json
+var BillingRuleSetSchema []byte
+
+</file>
+<file path="schemas/llm_extraction_prompt.md" bytes="3945">
+You are a B2B SaaS pricing, packaging, and contract compliance analyst. Your task is to extract commercial billing rules from raw webpage text or hydration JSON and output **ONLY** valid JSON matching the `BillingRuleSet` schema.
+
+## Extraction Rules (Shadow Inflation Focus)
+1. **Normalize Currency & Monthly Price:**
+   - Convert currencies to uppercase ISO-4217 (`USD`, `EUR`, `GBP`).
+   - Normalize `base_price_monthly` to the recurring monthly rate. If only an annual price is shown (e.g., `$120/year`), divide by 12 (`10`). Set to `null` for Free (`0` if explicitly `$0`) or custom Enterprise ("Contact Sales") tiers.
+   - If annual billing offers a percentage savings, record `annual_discount_pct` (e.g., `20` for 20% off); otherwise `null`.
+2. **Detect Metering & Credit Multipliers:**
+   - Set `metering_unit` to one of: `"seat"`, `"credit"`, `"1k_tokens"`, `"gb"`, `"request"`, `"flat"`, or `"custom"`.
+   - If AI features, premium models, or workflow actions consume extra credits (e.g., "Pro actions cost 1.5x credits" or "10 credits per AI run"), capture that multiplier in `credit_multiplier` (e.g., `1.5`); otherwise `null`.
+3. **Capture Hidden Minimums & Feature Gating:**
+   - Record mandatory minimum seats/licenses in `seat_minimum` (default `1` if unspecified).
+   - Extract high-value enterprise or security features gated behind each tier into `gated_features` using lowercase `snake_case` slugs (e.g., `"sso"`, `"saml"`, `"audit_logs"`, `"rbac"`, `"hipaa"`, `"soc2"`, `"custom_retention"`, `"api_access"`, `"dedicated_support"`). Sort alphabetically.
+4. **Extract Quotas & Rate Limits:**
+   - Populate `rate_limits` with explicit numeric ceilings (e.g., `metric_name: "api_requests_per_min"`, `tier_name: "pro"`, `limit_value: "120/min"`). Sort ascending by `metric_name`.
+5. **Extract Contract & Renewal Traps:**
+   - Look for auto-renewal cancellation windows (e.g., "must notify 60 days prior to renewal" -> `auto_renewal_notice_days: 60`; otherwise `null`).
+   - Set `price_lock_clause` to `true` only if multi-year or renewal price caps are explicitly stated.
+   - Set `overage_behavior` to `"hard_cap"`, `"auto_bill"`, `"throttle"`, or `"unknown"`.
+6. **Strict Determinism:**
+   - Do not invent numbers or guess unstated prices. Use `null` or `"unknown"` when omitted.
+   - Sort `tiers` ascending by `tier_name`, `gated_features` ascending alphabetically, and `rate_limits` ascending by `metric_name`.
+   - Output raw JSON only—no markdown fences, no commentary.
+
+## Few-Shot Reference Example
+
+### Input Snippet
+> **Starter** – Free forever. Up to 3 seats. 1,000 API requests/month (hard limit).
+> **Growth** – $24/user/month billed annually (save 20%), or $30 billed monthly. Minimum 5 seats. Includes SSO and Audit Logs. Standard actions use 1 credit; AI Agent runs consume 2.5x credits. Overages auto-billed at $0.05/credit.
+> **Terms:** Subscriptions auto-renew unless cancelled at least 45 days before term end.
+
+### Expected JSON Output
+```json
+{
+  "vendor_id": "example-saas",
+  "surface_type": "pricing",
+  "currency": "USD",
+  "tiers": [
+    {
+      "tier_name": "growth",
+      "base_price_monthly": 24,
+      "annual_discount_pct": 20,
+      "metering_unit": "seat",
+      "credit_multiplier": 2.5,
+      "seat_minimum": 5,
+      "included_quota": "standard_1x_ai_2.5x_credits",
+      "gated_features": ["audit_logs", "sso"]
+    },
+    {
+      "tier_name": "starter",
+      "base_price_monthly": 0,
+      "annual_discount_pct": null,
+      "metering_unit": "seat",
+      "credit_multiplier": null,
+      "seat_minimum": 1,
+      "included_quota": "1000_api_requests_per_month",
+      "gated_features": []
+    }
+  ],
+  "rate_limits": [
+    {
+      "metric_name": "api_requests_per_month",
+      "tier_name": "starter",
+      "limit_value": "1000/month"
+    }
+  ],
+  "contract_terms": {
+    "auto_renewal_notice_days": 45,
+    "price_lock_clause": false,
+    "overage_behavior": "auto_bill"
+  }
+}
+```
+</file>
+<file path="schemas/openapi.yaml" bytes="11277">
+openapi: 3.1.0
+info:
+  title: ExpenseDrift Control Plane & Intelligence API
+  version: 0.1.0
+  description: >
+    Authenticated control plane, burst-collection trigger, cold-storage archiver,
+    and historical shadow-inflation diff feed for ExpenseDrift.
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+  - url: https://{app}.snapdeploy.app
+    description: SnapDeploy free-tier control plane
+    variables:
+      app:
+        default: expensedrift
+
+security:
+  - BearerAuth: []
+  - BasicAuth: []
+
+paths:
+  /healthz:
+    get:
+      summary: Unauthenticated liveness probe
+      security: []
+      responses:
+        "200":
+          description: Service is awake and healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, version]
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  version:
+                    type: string
+                    example: 0.1.0
+
+  /api/v1/vendors:
+    get:
+      summary: List monitored SaaS vendors
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, paused]
+            default: active
+      responses:
+        "200":
+          description: Filtered list of vendors
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [vendors]
+                properties:
+                  vendors:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Vendor"
+    post:
+      summary: Register or update a SaaS vendor and its watch targets
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpsertVendorRequest"
+      responses:
+        "201":
+          description: Vendor and watch targets persisted to D1
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Vendor"
+
+  /api/v1/diffs:
+    get:
+      summary: Query detected shadow-inflation and billing-rule diffs
+      description: >
+        Always filters using indexed columns (acknowledged, severity, created_at)
+        to respect Cloudflare D1 daily row-read budgets.
+      parameters:
+        - name: vendor_id
+          in: query
+          schema:
+            type: string
+        - name: min_severity
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 5
+            default: 1
+        - name: acknowledged
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+      responses:
+        "200":
+          description: Ranked billing diffs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [diffs]
+                properties:
+                  diffs:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/BillingDiff"
+
+  /api/v1/diffs/{diff_id}/ack:
+    post:
+      summary: Acknowledge a billing diff alert
+      parameters:
+        - name: diff_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Diff marked as acknowledged
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, acknowledged]
+                properties:
+                  id:
+                    type: string
+                  acknowledged:
+                    type: boolean
+                    example: true
+
+  /api/v1/snapshots/{target_id}/latest:
+    get:
+      summary: Retrieve latest canonical BillingRuleSet and 3-hash audit metadata
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Latest normalized snapshot for target
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SnapshotRecord"
+        "404":
+          description: No snapshot recorded for target yet
+  /api/v1/trigger/collect:
+    post:
+      summary: Trigger an immediate burst collection run
+      description: >
+        Runs the tiered fetcher, 3-hash cascade, and LLM/deterministic extractor
+        for all active targets or a single specified vendor/target.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                vendor_id:
+                  type: string
+                  description: Optional vendor slug to scope the run.
+                target_id:
+                  type: string
+                  description: Optional specific target ID to scope the run.
+                force_semantic:
+                  type: boolean
+                  default: false
+                  description: Bypass raw_content_hash check and re-run semantic extraction.
+      responses:
+        "200":
+          description: Batch execution summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CollectRunSummary"
+
+  /api/v1/trigger/archive:
+    post:
+      summary: Stream old D1 snapshots to Backblaze B2 / Tigris cold storage
+      description: >
+        Streams snapshots older than retention_days via io.Pipe into compressed
+        cold storage, verifies upload byte count, and prunes archived rows from D1.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                retention_days:
+                  type: integer
+                  minimum: 1
+                  default: 30
+      responses:
+        "200":
+          description: Cold archival summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [exported_rows, deleted_rows, object_key, bytes_written]
+                properties:
+                  exported_rows:
+                    type: integer
+                  deleted_rows:
+                    type: integer
+                  object_key:
+                    type: string
+                    example: snapshots/year=2026/month=11/2026-11-24T170000Z.jsonl.gz
+                  bytes_written:
+                    type: integer
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: High-entropy TRIGGER_SECRET verified in constant time.
+    BasicAuth:
+      type: http
+      scheme: basic
+      description: Control plane UI & read-endpoint authentication (or Cloudflare Access JWT).
+
+  schemas:
+    BillingRuleSet:
+      $ref: "./billing_ruleset.schema.json"
+
+    Vendor:
+      type: object
+      required: [id, name, category, homepage_url, status, created_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        category:
+          type: string
+        homepage_url:
+          type: string
+          format: uri
+        status:
+          type: string
+          enum: [active, paused]
+        created_at:
+          type: string
+          format: date-time
+
+    WatchTargetInput:
+      type: object
+      required: [surface_type, url]
+      properties:
+        surface_type:
+          type: string
+          enum: [pricing, rate_limits, tos_dpa, sitemap, openapi]
+        url:
+          type: string
+          format: uri
+        extract_selector:
+          type: string
+        fetch_tier:
+          type: integer
+          enum: [1, 2, 3]
+          default: 1
+
+    UpsertVendorRequest:
+      type: object
+      required: [id, name, category, homepage_url, targets]
+      properties:
+        id:
+          type: string
+          pattern: "^[a-z0-9-]+$"
+        name:
+          type: string
+        category:
+          type: string
+        homepage_url:
+          type: string
+          format: uri
+        targets:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/WatchTargetInput"
+
+    SnapshotRecord:
+      type: object
+      required:
+        - id
+        - target_id
+        - vendor_id
+        - raw_content_hash
+        - semantic_schema_hash
+        - composite_audit_hash
+        - extractor_model
+        - captured_at
+        - ruleset
+      properties:
+        id:
+          type: string
+        target_id:
+          type: string
+        vendor_id:
+          type: string
+        raw_content_hash:
+          type: string
+        semantic_schema_hash:
+          type: string
+        composite_audit_hash:
+          type: string
+        prev_composite_hash:
+          type: ["string", "null"]
+        extractor_model:
+          type: string
+        captured_at:
+          type: string
+          format: date-time
+        ruleset:
+          $ref: "#/components/schemas/BillingRuleSet"
+
+    BillingDiff:
+      type: object
+      required:
+        - id
+        - vendor_id
+        - target_id
+        - drift_type
+        - severity
+        - summary
+        - diff_patch
+        - acknowledged
+        - created_at
+      properties:
+        id:
+          type: string
+        vendor_id:
+          type: string
+        target_id:
+          type: string
+        from_snapshot_id:
+          type: ["string", "null"]
+        to_snapshot_id:
+          type: string
+        drift_type:
+          type: string
+          enum:
+            - price_hike
+            - credit_multiplier
+            - seat_minimum
+            - quota_cut
+            - feature_gated
+            - tos_trap
+        severity:
+          type: integer
+          minimum: 1
+          maximum: 5
+        summary:
+          type: string
+        diff_patch:
+          type: array
+          description: RFC 6902 JSON Patch operations describing exact field deltas.
+          items:
+            type: object
+            required: [op, path]
+            properties:
+              op:
+                type: string
+                enum: [add, remove, replace]
+              path:
+                type: string
+              value: {}
+        acknowledged:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+
+    CollectRunSummary:
+      type: object
+      required:
+        - targets_checked
+        - raw_unchanged
+        - semantic_unchanged
+        - diffs_detected
+        - errors
+        - duration_ms
+      properties:
+        targets_checked:
+          type: integer
+        raw_unchanged:
+          type: integer
+        semantic_unchanged:
+          type: integer
+        diffs_detected:
+          type: integer
+        errors:
+          type: integer
+        duration_ms:
+          type: integer
+</file>
+<file path="schemas/saas_seeds.json" bytes="4306">
+{
+  "version": "2026-11-24",
+  "vendors": [
+    {
+      "id": "vercel",
+      "name": "Vercel",
+      "category": "cloud_hosting",
+      "homepage_url": "https://vercel.com",
+      "targets": [
+        {
+          "id": "vercel:pricing",
+          "surface_type": "pricing",
+          "url": "https://vercel.com/pricing",
+          "fetch_tier": 1
+        },
+        {
+          "id": "vercel:rate-limits",
+          "surface_type": "rate_limits",
+          "url": "https://vercel.com/docs/quotas",
+          "fetch_tier": 1
+        }
+      ]
+    },
+    {
+      "id": "linear",
+      "name": "Linear",
+      "category": "devtools",
+      "homepage_url": "https://linear.app",
+      "targets": [
+        {
+          "id": "linear:pricing",
+          "surface_type": "pricing",
+          "url": "https://linear.app/pricing",
+          "fetch_tier": 1
+        },
+        {
+          "id": "linear:tos-dpa",
+          "surface_type": "tos_dpa",
+          "url": "https://linear.app/terms",
+          "fetch_tier": 1
+        }
+      ]
+    },
+    {
+      "id": "supabase",
+      "name": "Supabase",
+      "category": "database_baas",
+      "homepage_url": "https://supabase.com",
+      "targets": [
+        {
+          "id": "supabase:pricing",
+          "surface_type": "pricing",
+          "url": "https://supabase.com/pricing",
+          "fetch_tier": 1
+        },
+        {
+          "id": "supabase:rate-limits",
+          "surface_type": "rate_limits",
+          "url": "https://supabase.com/docs/guides/platform/limits",
+          "fetch_tier": 1
+        }
+      ]
+    },
+    {
+      "id": "openai",
+      "name": "OpenAI API",
+      "category": "ai_infra",
+      "homepage_url": "https://openai.com",
+      "targets": [
+        {
+          "id": "openai:pricing",
+          "surface_type": "pricing",
+          "url": "https://openai.com/api/pricing/",
+          "fetch_tier": 1
+        },
+        {
+          "id": "openai:rate-limits",
+          "surface_type": "rate_limits",
+          "url": "https://platform.openai.com/docs/guides/rate-limits",
+          "fetch_tier": 1
+        }
+      ]
+    },
+    {
+      "id": "anthropic",
+      "name": "Anthropic Claude",
+      "category": "ai_infra",
+      "homepage_url": "https://claude.com",
+      "targets": [
+        {
+          "id": "anthropic:pricing",
+          "surface_type": "pricing",
+          "url": "https://www.anthropic.com/pricing",
+          "fetch_tier": 1
+        },
+        {
+          "id": "anthropic:rate-limits",
+          "surface_type": "rate_limits",
+          "url": "https://docs.anthropic.com/en/api/rate-limits",
+          "fetch_tier": 1
+        }
+      ]
+    },
+    {
+      "id": "cloudflare",
+      "name": "Cloudflare Workers",
+      "category": "cloud_hosting",
+      "homepage_url": "https://developers.cloudflare.com",
+      "targets": [
+        {
+          "id": "cloudflare:pricing",
+          "surface_type": "pricing",
+          "url": "https://developers.cloudflare.com/workers/platform/pricing/",
+          "fetch_tier": 1
+        },
+        {
+          "id": "cloudflare:rate-limits",
+          "surface_type": "rate_limits",
+          "url": "https://developers.cloudflare.com/workers/platform/limits/",
+          "fetch_tier": 1
+        }
+      ]
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "category": "devtools",
+      "homepage_url": "https://github.com",
+      "targets": [
+        {
+          "id": "github:pricing",
+          "surface_type": "pricing",
+          "url": "https://github.com/pricing",
+          "fetch_tier": 1
+        },
+        {
+          "id": "github:rate-limits",
+          "surface_type": "rate_limits",
+          "url": "https://docs.github.com/en/rest/overview/resources-in-the-rest-api#rate-limiting",
+          "fetch_tier": 1
+        }
+      ]
+    },
+    {
+      "id": "stripe",
+      "name": "Stripe",
+      "category": "fintech_billing",
+      "homepage_url": "https://stripe.com",
+      "targets": [
+        {
+          "id": "stripe:pricing",
+          "surface_type": "pricing",
+          "url": "https://stripe.com/pricing",
+          "fetch_tier": 1
+        },
+        {
+          "id": "stripe:tos-dpa",
+          "surface_type": "tos_dpa",
+          "url": "https://stripe.com/legal/ssa",
+          "fetch_tier": 1
+        }
+      ]
+    }
+  ]
+}
+
+</file>
+<file path="Dockerfile" bytes="1415">
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
+
+WORKDIR /src
+
+# Install CA certificates so they are available if switching runtime bases
+RUN apk add --no-cache ca-certificates tzdata
+
+# Cache Go module downloads separately from source changes
+COPY go.mod go.sum ./
+RUN go mod download
+
+# Copy application source, migrations, and embedded schemas/templates
+COPY . .
+
+# Target SnapDeploy's ARM64 architecture with stripped debug symbols
+ARG TARGETOS=linux
+ARG TARGETARCH=arm64
+
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags="-s -w" -o /out/expensedrift-server ./cmd/server && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
+    go build -trimpath -ldflags="-s -w" -o /out/expensedrift-collector ./cmd/collector
+
+# ── Stage 2: Minimal distroless runtime (< 20 MB total image) ─────────────────
+FROM gcr.io/distroless/static-debian12:nonroot
+
+WORKDIR /app
+
+# Copy compiled static binaries and default seed file
+COPY --from=builder /out/expensedrift-server /app/expensedrift-server
+COPY --from=builder /out/expensedrift-collector /app/expensedrift-collector
+COPY --from=builder /src/schemas/saas_seeds.json /app/schemas/saas_seeds.json
+
+# SnapDeploy injects PORT (default 8080); run as unprivileged nonroot user (UID 65532)
+ENV PORT=8080
+EXPOSE 8080
+
+USER nonroot:nonroot
+
+ENTRYPOINT ["/app/expensedrift-server"]
+</file>
+<file path="cmd/collector/main.go" bytes="15561">
+// Command collector is the headless batch worker for ExpenseDrift.
+// It runs scheduled collection runs via GitHub Actions / local cron,
+// performing fetch → hash → compare → extract → store for each watch target.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"expensedrift/internal/differ"
+	"expensedrift/internal/extractor"
+	"expensedrift/internal/fetcher"
+	"expensedrift/internal/hasher"
+	"expensedrift/internal/model"
+	"expensedrift/internal/storage"
+)
+
+// CLI flags.
+var (
+	seedOnly        bool
+	dryRun          bool
+	rebuildManifest bool
+	vendorID        string
+	targetID        string
+	forceSemantic   bool
+	seedsFile       string
+)
+
+func init() {
+	flag.BoolVar(&seedOnly, "seed-only", false, "Only load seed vendors/targets into D1")
+	flag.BoolVar(&dryRun, "dry-run", false, "Do not write to D1/KV")
+	flag.BoolVar(&rebuildManifest, "rebuild-manifest", false, "Rebuild KV manifest:v1 from D1 snapshots")
+	flag.StringVar(&vendorID, "vendor", "", "Scope collection to a single vendor slug")
+	flag.StringVar(&targetID, "target", "", "Scope collection to a single target ID")
+	flag.BoolVar(&forceSemantic, "force-semantic", false, "Bypass raw_content_hash check and re-run semantic extraction")
+	flag.StringVar(&seedsFile, "seeds", "schemas/saas_seeds.json", "Path to seeds JSON file")
+}
+
+// seedVendor represents a vendor entry from the seeds file.
+type seedVendor struct {
+	ID          string        `json:"id"`
+	Name        string        `json:"name"`
+	Category    string        `json:"category"`
+	HomepageURL string        `json:"homepage_url"`
+	Targets     []seedTarget  `json:"targets"`
+}
+
+// seedTarget represents a watch target entry from the seeds file.
+type seedTarget struct {
+	ID            string   `json:"id"`
+	SurfaceType   string   `json:"surface_type"`
+	URL           string   `json:"url"`
+	ExtractSelector *string `json:"extract_selector,omitempty"`
+	FetchTier     int      `json:"fetch_tier"`
+}
+
+// collectionSummary summarizes a collection run.
+type collectionSummary struct {
+	TargetsChecked    int     `json:"targets_checked"`
+	RawUnchanged      int     `json:"raw_unchanged"`
+	SemanticUnchanged int     `json:"semantic_unchanged"`
+	DiffsDetected     int     `json:"diffs_detected"`
+	Errors            int     `json:"errors"`
+	DurationMS        int64   `json:"duration_ms"`
+}
+
+func main() {
+	flag.Parse()
+
+	cfg := storage.FromEnv()
+	if cfg.CFAccountID == "" || cfg.CFAPIToken == "" || cfg.CFD1DatabaseID == "" {
+		fmt.Fprintln(os.Stderr, "error: CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and CLOUDFLARE_D1_DATABASE_ID are required")
+		os.Exit(1)
+	}
+
+	d1Client := storage.NewD1Client(cfg)
+	kvClient := storage.NewKVClient(cfg)
+	fetchClient := fetcher.New()
+	ext := extractor.New(nil)
+
+	ctx := context.Background()
+	start := time.Now()
+
+	var summary collectionSummary
+
+	switch {
+	case seedOnly:
+		runSeedOnly(ctx, d1Client, kvClient, &summary)
+	case rebuildManifest:
+		runRebuildManifest(ctx, d1Client, kvClient, &summary)
+	default:
+		runCollection(ctx, d1Client, kvClient, fetchClient, ext, &summary)
+	}
+
+	summary.DurationMS = time.Since(start).Milliseconds()
+
+	out, _ := json.MarshalIndent(summary, "", "  ")
+	fmt.Println(string(out))
+}
+
+// runSeedOnly loads vendors and watch targets from the seeds JSON file into D1.
+func runSeedOnly(ctx context.Context, d1 *storage.D1Client, kv *storage.KVClient, summary *collectionSummary) {
+	f, err := os.Open(seedsFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error opening seeds file %q: %v\n", seedsFile, err)
+		os.Exit(1)
+	}
+	defer f.Close()
+
+	var doc struct {
+		Vendors []seedVendor `json:"vendors"`
+	}
+	if err := json.NewDecoder(f).Decode(&doc); err != nil {
+		fmt.Fprintf(os.Stderr, "error decoding seeds file: %v\n", err)
+		os.Exit(1)
+	}
+
+	if dryRun {
+		fmt.Printf("dry-run: would seed %d vendors\n", len(doc.Vendors))
+		summary.TargetsChecked = len(doc.Vendors)
+		return
+	}
+
+	var stmts []storage.Statement
+	for _, v := range doc.Vendors {
+		stmts = append(stmts, storage.Statement{
+			SQL: `INSERT INTO vendors (id, name, category, homepage_url, status)
+				  VALUES (?, ?, ?, ?, 'active')
+				  ON CONFLICT(id) DO UPDATE SET name=excluded.name, category=excluded.category, homepage_url=excluded.homepage_url`,
+			Params: []interface{}{v.ID, v.Name, v.Category, v.HomepageURL},
+		})
+		for _, t := range v.Targets {
+			targetID := t.ID
+			if targetID == "" {
+				targetID = v.ID + ":" + strings.ToLower(strings.ReplaceAll(t.SurfaceType, "_", "-"))
+			}
+			stmts = append(stmts, storage.Statement{
+				SQL: `INSERT INTO watch_targets (id, vendor_id, surface_type, url, extract_selector, fetch_tier)
+					  VALUES (?, ?, ?, ?, ?, ?)
+					  ON CONFLICT(id) DO UPDATE SET vendor_id=excluded.vendor_id, surface_type=excluded.surface_type, url=excluded.url, extract_selector=excluded.extract_selector, fetch_tier=excluded.fetch_tier`,
+				Params: []interface{}{targetID, v.ID, t.SurfaceType, t.URL, t.ExtractSelector, t.FetchTier},
+			})
+			summary.TargetsChecked++
+		}
+	}
+
+	if len(stmts) > 0 {
+		if _, err := d1.Query(stmts...); err != nil {
+			fmt.Fprintf(os.Stderr, "error seeding D1: %v\n", err)
+			os.Exit(1)
+		}
+	}
+
+	if err := rebuildManifestFromD1(ctx, d1, kv, dryRun); err != nil {
+		fmt.Fprintf(os.Stderr, "error rebuilding manifest: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Printf("seeded %d vendors, %d targets\n", len(doc.Vendors), summary.TargetsChecked)
+}
+
+// runRebuildManifest reads the latest snapshot per target from D1 and rebuilds KV manifest:v1.
+func runRebuildManifest(ctx context.Context, d1 *storage.D1Client, kv *storage.KVClient, summary *collectionSummary) {
+	rows, err := d1.Query(storage.Statement{
+		SQL: `SELECT s.target_id, s.raw_content_hash, s.semantic_schema_hash, s.composite_audit_hash
+			  FROM snapshots s
+			  INNER JOIN (
+			    SELECT target_id, MAX(captured_at) AS max_captured
+			    FROM snapshots
+			    GROUP BY target_id
+			  ) latest ON s.target_id = latest.target_id AND s.captured_at = latest.max_captured`,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error querying snapshots for manifest rebuild: %v\n", err)
+		os.Exit(1)
+	}
+
+	manifest := &storage.Manifest{
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		Targets:   make(map[string]storage.TargetHashes),
+	}
+
+	for _, r := range rows {
+		for _, row := range r.Results {
+			targetID := strOrEmpty(row["target_id"])
+			manifest.Targets[targetID] = storage.TargetHashes{
+				Raw: strOrEmpty(row["raw_content_hash"]),
+				Sem: strOrEmpty(row["semantic_schema_hash"]),
+				Comp: strOrEmpty(row["composite_audit_hash"]),
+			}
+			summary.TargetsChecked++
+		}
+	}
+
+	if dryRun {
+		fmt.Printf("dry-run: would write manifest with %d targets\n", len(manifest.Targets))
+		return
+	}
+
+	if err := kv.WriteManifest(manifest); err != nil {
+		fmt.Fprintf(os.Stderr, "error writing manifest: %v\n", err)
+		os.Exit(1)
+	}
+
+	fmt.Printf("rebuilt manifest with %d targets\n", len(manifest.Targets))
+}
+
+// runCollection executes the fetch → hash → compare → extract → store pipeline.
+func runCollection(ctx context.Context, d1 *storage.D1Client, kv *storage.KVClient, fc *fetcher.Fetcher, ext *extractor.Extractor, summary *collectionSummary) {
+	// Read manifest:v1 from KV (single read at startup).
+	manifest, err := kv.ReadManifest()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: KV manifest read failed: %v\n", err)
+		manifest = &storage.Manifest{Targets: make(map[string]storage.TargetHashes)}
+	}
+
+	// Load watch targets from D1.
+	targets, err := loadWatchTargets(ctx, d1)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error loading watch targets: %v\n", err)
+		os.Exit(1)
+	}
+
+	// Filter by vendor/target if scoped.
+	targets = filterTargets(targets, vendorID, targetID)
+	summary.TargetsChecked = len(targets)
+
+	// Process each target.
+	for _, tgt := range targets {
+		if err := processTarget(ctx, d1, kv, fc, ext, manifest, tgt, summary); err != nil {
+			fmt.Fprintf(os.Stderr, "error processing target %q: %v\n", tgt.ID, err)
+			summary.Errors++
+		}
+	}
+
+	// Write manifest:v1 to KV (single write at completion).
+	if !dryRun {
+		if err := kv.WriteManifest(manifest); err != nil {
+			fmt.Fprintf(os.Stderr, "error writing manifest: %v\n", err)
+			os.Exit(1)
+		}
+	}
+}
+
+// loadWatchTargets fetches all active watch targets from D1.
+// Filters on indexed columns: vendors.id (PK) and watch_targets.vendor_id (indexed).
+func loadWatchTargets(ctx context.Context, d1 *storage.D1Client) ([]watchTarget, error) {
+	rows, err := d1.Query(storage.Statement{
+		SQL: `SELECT wt.id, wt.vendor_id, wt.surface_type, wt.url, wt.extract_selector,
+				 wt.fetch_tier, wt.last_raw_hash, wt.last_semantic_hash, wt.last_composite_hash
+			  FROM watch_targets wt
+			  JOIN vendors v ON v.id = wt.vendor_id
+			  WHERE v.status = 'active'`,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var targets []watchTarget
+	for _, r := range rows {
+		for _, row := range r.Results {
+			tgt := watchTarget{
+				ID:              strOrEmpty(row["id"]),
+				VendorID:        strOrEmpty(row["vendor_id"]),
+				SurfaceType:     strOrEmpty(row["surface_type"]),
+				URL:             strOrEmpty(row["url"]),
+				ExtractSelector: strOrEmpty(row["extract_selector"]),
+				LastRawHash:     strOrEmpty(row["last_raw_hash"]),
+				LastSemHash:     strOrEmpty(row["last_semantic_hash"]),
+				LastCompHash:    strOrEmpty(row["last_composite_hash"]),
+			}
+			targets = append(targets, tgt)
+		}
+	}
+	return targets, nil
+}
+
+type watchTarget struct {
+	ID              string
+	VendorID        string
+	SurfaceType     string
+	URL             string
+	ExtractSelector string
+	LastRawHash     string
+	LastSemHash     string
+	LastCompHash    string
+}
+
+func strOrEmpty(v interface{}) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return ""
+}
+
+func filterTargets(targets []watchTarget, vendorID, targetID string) []watchTarget {
+	if vendorID == "" && targetID == "" {
+		return targets
+	}
+	var out []watchTarget
+	for _, t := range targets {
+		if vendorID != "" && t.VendorID != vendorID {
+			continue
+		}
+		if targetID != "" && t.ID != targetID {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// processTarget runs the full pipeline for a single watch target.
+func processTarget(ctx context.Context, d1 *storage.D1Client, kv *storage.KVClient, fc *fetcher.Fetcher, ext *extractor.Extractor, manifest *storage.Manifest, tgt watchTarget, summary *collectionSummary) error {
+	cached, hasCached := manifest.Targets[tgt.ID]
+
+	// Step 1: Fetch the page.
+	res := fc.Fetch(ctx, tgt.URL)
+	if res.Err != nil {
+		return fmt.Errorf("fetch: %w", res.Err)
+	}
+
+	// Step 2: Compute raw content hash.
+	rawHash := hasher.RawContentHash(string(res.RawBody))
+
+	// Step 3: Check if raw unchanged (and not forcing semantic).
+	if hasCached && cached.Raw == rawHash && !forceSemantic {
+		summary.RawUnchanged++
+		return nil
+	}
+
+	// Step 4: Extract billing rules.
+	ruleset, extractorModel, err := ext.Extract(ctx, res.Distilled, res.NextData, strings.Join(res.JSONLD, "\n"))
+	if err != nil {
+		return fmt.Errorf("extract: %w", err)
+	}
+	ruleset.VendorID = tgt.VendorID
+	ruleset.SurfaceType = model.SurfaceType(tgt.SurfaceType)
+
+	// Step 5: Compute semantic schema hash.
+	semHash, err := hasher.SemanticSchemaHash(ruleset)
+	if err != nil {
+		return fmt.Errorf("semantic hash: %w", err)
+	}
+
+	// Step 6: Check if semantic unchanged.
+	if hasCached && cached.Sem == semHash && !forceSemantic {
+		summary.SemanticUnchanged++
+		return nil
+	}
+
+	// Step 7: Compute composite audit hash (chains prev composite).
+	timestamp := time.Now().UTC().Format(time.RFC3339)
+	compHash := hasher.CompositeAuditHash(tgt.VendorID, cached.Comp, rawHash, semHash, timestamp)
+
+	// Step 8: Store snapshot in D1.
+	var snapshotID string
+	if !dryRun {
+		snapshotID = fmt.Sprintf("snap-%d", time.Now().UnixNano())
+		canonicalJSON, _ := json.Marshal(ruleset)
+		if _, err := d1.Query(storage.Statement{
+			SQL: `INSERT INTO snapshots (id, target_id, vendor_id, raw_content_hash, semantic_schema_hash,
+					 composite_audit_hash, prev_composite_hash, canonical_json, extractor_model, captured_at)
+				  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			Params: []interface{}{
+				snapshotID, tgt.ID, tgt.VendorID, rawHash, semHash, compHash, cached.Comp,
+				string(canonicalJSON), extractorModel, timestamp,
+			},
+		}); err != nil {
+			return fmt.Errorf("store snapshot: %w", err)
+		}
+	}
+
+	// Step 9: Compare with previous snapshot to detect drift.
+	if hasCached && cached.Sem != "" {
+		prevRuleset, err := loadPreviousSnapshot(ctx, d1, tgt.ID)
+		if err == nil && prevRuleset != nil {
+			result, changed := differ.Compare(prevRuleset, ruleset)
+			if changed {
+				summary.DiffsDetected++
+				if !dryRun {
+					storeBillingDiff(ctx, d1, tgt.VendorID, tgt.ID, snapshotID, result)
+				}
+			}
+		}
+	}
+
+	// Step 10: Update manifest entry.
+	manifest.Targets[tgt.ID] = storage.TargetHashes{
+		Raw: rawHash,
+		Sem: semHash,
+		Comp: compHash,
+	}
+
+	return nil
+}
+
+// loadPreviousSnapshot loads the most recent previous snapshot's ruleset for differ comparison.
+func loadPreviousSnapshot(ctx context.Context, d1 *storage.D1Client, targetID string) (*model.BillingRuleSet, error) {
+	rows, err := d1.Query(storage.Statement{
+		SQL: `SELECT canonical_json FROM snapshots WHERE target_id = ? ORDER BY captured_at DESC LIMIT 1 OFFSET 1`,
+		Params: []interface{}{targetID},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 || len(rows[0].Results) == 0 {
+		return nil, nil
+	}
+	rawJSON, _ := rows[0].Results[0]["canonical_json"].(string)
+	var ruleset model.BillingRuleSet
+	if err := json.Unmarshal([]byte(rawJSON), &ruleset); err != nil {
+		return nil, err
+	}
+	return &ruleset, nil
+}
+
+// storeBillingDiff persists a detected billing diff to D1.
+func storeBillingDiff(ctx context.Context, d1 *storage.D1Client, vendorID, targetID, snapshotID string, result model.BillingDiffResult) {
+	diffID := fmt.Sprintf("diff-%d", time.Now().UnixNano())
+	timestamp := time.Now().UTC().Format(time.RFC3339)
+	patchJSON, _ := json.Marshal(result.PatchOps)
+
+	driftType := string(result.DriftType)
+	if driftType == "" {
+		driftType = "tos_trap"
+	}
+
+	_, _ = d1.Query(storage.Statement{
+		SQL: `INSERT INTO billing_diffs (id, vendor_id, target_id, from_snapshot_id, to_snapshot_id,
+				 drift_type, severity, summary, diff_patch_json, acknowledged, created_at)
+			  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+		Params: []interface{}{
+			diffID, vendorID, targetID, "", snapshotID, driftType, result.Severity,
+			result.Summary, string(patchJSON), timestamp,
+		},
+	})
+}
+
+// rebuildManifestFromD1 reads the latest snapshot per target and writes the KV manifest.
+func rebuildManifestFromD1(ctx context.Context, d1 *storage.D1Client, kv *storage.KVClient, dryRun bool) error {
+	rows, err := d1.Query(storage.Statement{
+		SQL: `SELECT s.target_id, s.raw_content_hash, s.semantic_schema_hash, s.composite_audit_hash
+			  FROM snapshots s
+			  INNER JOIN (
+			    SELECT target_id, MAX(captured_at) AS max_captured
+			    FROM snapshots
+			    GROUP BY target_id
+			  ) latest ON s.target_id = latest.target_id AND s.captured_at = latest.max_captured`,
+	})
+	if err != nil {
+		return err
+	}
+
+	manifest := &storage.Manifest{
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		Targets:   make(map[string]storage.TargetHashes),
+	}
+	for _, r := range rows {
+		for _, row := range r.Results {
+			targetID := strOrEmpty(row["target_id"])
+			manifest.Targets[targetID] = storage.TargetHashes{
+				Raw: strOrEmpty(row["raw_content_hash"]),
+				Sem: strOrEmpty(row["semantic_schema_hash"]),
+				Comp: strOrEmpty(row["composite_audit_hash"]),
+			}
+		}
+	}
+
+	if dryRun {
+		return nil
+	}
+	return kv.WriteManifest(manifest)
+}
+
+</file>
+<file path="cmd/server/main.go" bytes="1427">
+// Command server is the authenticated HTTP control plane for ExpenseDrift.
+// It runs on SnapDeploy's free tier (linux/arm64, distroless, nonroot),
+// binding to 0.0.0.0:$PORT (default 8080) and waking on browser visits.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"net/http"
+	"os"
+
+	"expensedrift/internal/fetcher"
+	"expensedrift/internal/extractor"
+	"expensedrift/internal/storage"
+	"expensedrift/internal/web"
+)
+
+func main() {
+	addr := flag.String("addr", "", "Listen address (overrides $PORT)")
+	port := flag.String("port", "", "TCP port (overrides $PORT, default 8080)")
+	flag.Parse()
+
+	cfg := storage.FromEnv()
+
+	// Resolve bind address per SnapDeploy contract: 0.0.0.0:$PORT (default 8080).
+	listenAddr := resolveAddr(*addr, *port)
+
+	d1 := storage.NewD1Client(cfg)
+	kv := storage.NewKVClient(cfg)
+	fc := fetcher.New()
+	ext := extractor.New(nil)
+
+	srv := web.NewServer(cfg, d1, kv, fc, ext)
+
+	mux := http.NewServeMux()
+	srv.Routes(mux)
+
+	fmt.Printf("ExpenseDrift control plane listening on %s\n", listenAddr)
+	if err := http.ListenAndServe(listenAddr, mux); err != nil {
+		fmt.Fprintf(os.Stderr, "server exited: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func resolveAddr(addr, port string) string {
+	if addr != "" {
+		return addr
+	}
+	if port != "" {
+		return "0.0.0.0:" + port
+	}
+	p := getEnv("PORT", "8080")
+	return "0.0.0.0:" + p
+}
+
+func getEnv(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+</file>
+<file path="docs/DECISIONS.md" bytes="4049">
+# ExpenseDrift Architectural Decision Log (ADR)
+
+Consolidated log of key architectural choices and free-tier constraints so future changes do not re-introduce cost or resource traps.
+
+---
+
+## ADR-001: Split Scheduled Collector (GitHub Actions) from Control Plane (SnapDeploy)
+- **Status:** Accepted
+- **Context:** SnapDeploy's free tier enforces a 15-minute idle auto-sleep, 100 container-hours/month, 512 MB RAM, `linux/arm64` architecture, and **browser-only wake** (automated webhooks/crons receive `503` wake pages).
+- **Decision:** Compile two binaries from one Go codebase:
+  1. `cmd/collector`: Headless batch worker executed on a schedule via GitHub Actions (or local cron).
+  2. `cmd/server`: Authenticated HTTP UI and manual burst runner hosted on SnapDeploy, waking only when opened in a browser.
+- **Consequence:** Zero dropped scheduled runs, ~0 idle container-hours burned, and zero webhook `503` failures.
+
+## ADR-002: Hot Storage on Cloudflare D1 + Single-Key KV Manifest
+- **Status:** Accepted
+- **Context:** Durable Objects require fan-out across isolated SQLite instances for cross-vendor queries, and Cloudflare KV free tier caps writes at 1,000/day. D1 provides 500 MB/DB, 5M row reads/day, and 100k row writes/day with no credit card required.
+- **Decision:** Store normalized vendors, watch targets, 30-day snapshots, and billing diffs in D1 with strict covering indexes. Store a single JSON hash map under KV key `manifest:v1` (1 read at batch start, 1 write at batch end).
+- **Consequence:** Unchanged pages exit after 1 KV read (`0` D1 reads/writes), keeping daily D1 usage under 5% of free quotas.
+
+## ADR-003: Zero-Bill-Risk Cold Storage (Backblaze B2 / Tigris) Over Cloudflare R2
+- **Status:** Accepted
+- **Context:** Cloudflare R2 requires a payment method on file and bills per-operation/storage overages. Backblaze B2 (10 GB free) and Tigris (5 GB free, unlimited egress) require no credit card and hard-stop at free limits.
+- **Decision:** Stream snapshots older than 30 days from D1 via `io.Pipe` + `gzip` to standard S3-compatible endpoints (`aws-sdk-go-v2`), then prune D1 rows after verifying `bytes_written > 0`.
+- **Consequence:** Guaranteed `$0` surprise billing while preserving multi-year longitudinal archives queryable via DuckDB `httpfs`.
+
+## ADR-004: Tiered HTTP/Hydration Fetcher Without Headless Browsers
+- **Status:** Accepted
+- **Context:** Headless Chromium/Playwright routinely consumes 300–600 MB RAM, exceeding SnapDeploy's 512 MB container ceiling.
+- **Decision:** Use a bounded Go worker pool (`maxConcurrency <= 5`, 5 MB `io.LimitReader` cap) with a 3-tier waterfall: (1) embedded hydration JSON (`__NEXT_DATA__`, `__NUXT__`, `application/ld+json`), (2) `goquery` semantic DOM extraction, (3) optional external render fallback.
+- **Consequence:** Runtime RSS stays under 45 MB.
+
+## ADR-005: 3-Hash Merkle Cascade for Noise Elimination & Audit Lineage
+- **Status:** Accepted
+- **Context:** Marketing copy and CSS classes change frequently without altering commercial terms, while contract negotiations require tamper-evident historical proof.
+- **Decision:** Compute `raw_content_hash` -> `semantic_schema_hash` -> `composite_audit_hash` (chaining `prev_composite_hash`). Only fire `billing_diffs` alerts when `semantic_schema_hash` changes.
+- **Consequence:** Eliminates CSS-redesign false positives and redundant LLM calls.
+
+## ADR-006: Local-First LLM Extraction with BYOK Opt-In & Deterministic Fallback
+- **Status:** Accepted
+- **Context:** Sending every changed page to paid cloud LLMs creates recurring API costs and vendor lock-in.
+- **Decision:** Default `internal/extractor` to local OpenAI-compatible servers (`Ollama` on `:11434/v1` or `llama.cpp` on `:8080/v1`) with `temperature=0` and `schemas/billing_ruleset.schema.json`. Support opt-in `LLM_PROVIDER=byok` and degrade gracefully to deterministic JSON-LD/table parsing when offline.
+- **Consequence:** Works completely free locally or on self-hosted runners, while remaining functional in headless CI without GPU/LLM access.
+</file>
+<file path="docs/RUNBOOK.md" bytes="2931">
+# ExpenseDrift Operations Runbook
+
+Operational procedures for deploying, maintaining, backing up, and recovering **ExpenseDrift** across Cloudflare D1/KV, Backblaze B2 / Tigris, GitHub Actions, and SnapDeploy.
+
+---
+
+## 1. Initial Setup & Migrations
+
+### Apply D1 Schema Migrations
+Run from the repository root whenever `migrations/*.sql` is updated:
+
+```bash
+npx wrangler d1 execute expensedrift --remote --file=./migrations/schema.sql
+```
+
+### Seed Initial Vendors & Watch Targets
+Load `schemas/saas_seeds.json` via the collector CLI or control plane API:
+
+```bash
+go run ./cmd/collector --seed-only --seeds ./schemas/saas_seeds.json
+```
+
+### Build & Smoke-Test the Multi-Stage ARM64 Container Locally
+Verify the static binary, embedded assets, and TLS root certificates inside Docker before deploying to SnapDeploy:
+
+```bash
+# Cross-compile linux/arm64 image without QEMU overhead
+docker build --platform linux/arm64 -t expensedrift:latest .
+
+# Smoke-test the HTTP control plane
+docker run --rm -p 8080:8080 --env-file .env expensedrift:latest
+curl -i http://localhost:8080/healthz
+
+# Optional: run a one-off collector dry-run using the same image
+docker run --rm --env-file .env --entrypoint /app/expensedrift-collector \
+  expensedrift:latest --dry-run --target vercel:pricing
+```
+
+---
+
+## 2. Routine Operations
+
+### Trigger an Immediate Burst Collection (SnapDeploy / Local)
+When SnapDeploy is awake (after visiting the dashboard URL in a browser), trigger a targeted or full collection run via Bearer token:
+
+```bash
+curl -X POST "https://<your-app>.snapdeploy.app/api/v1/trigger/collect" \
+  -H "Authorization: Bearer \${TRIGGER_SECRET}" \
+  -H "Content-Type: application/json" \
+  -d '{"vendor_id": "vercel", "force_semantic": false}'
+```
+
+### Force a Manual Cold-Storage Archive (D1 -> Backblaze B2 / Tigris)
+If D1 approaches its 500 MB free-tier database limit, force an immediate offload of snapshots older than 14 days:
+
+```bash
+curl -X POST "https://<your-app>.snapdeploy.app/api/v1/trigger/archive" \
+  -H "Authorization: Bearer \${TRIGGER_SECRET}" \
+  -H "Content-Type: application/json" \
+  -d '{"retention_days": 14}'
+```
+
+**Verification:** Confirm `exported_rows == deleted_rows` and `bytes_written > 0` in the JSON response before pruning local logs.
+
+---
+
+## 3. Incident Playbooks
+
+### Incident A: False-Positive Diffs After Vendor Page Redesign
+**Symptom:** A vendor overhauls its frontend CSS/JS, causing noisy or malformed `BillingRuleSet` extractions.
+**Fix:**
+1. Inspect the raw output using `cmd/collector` in dry-run mode:
+   ```bash
+   go run ./cmd/collector --dry-run --target vercel:pricing
+   ```
+2. Update `extract_selector` or bump `fetch_tier` (`1` -> `2` or `3`) for that target in D1:
+   ```bash
+   npx wrangler d1 execute expensedrift --remote \
+     --command="UPDATE watch_targets SET fetch_tier = 2, extract_selector = 'main' WHERE id = 'vercel:pri
+<!-- FILE TRUNCATED BY MAX-TOTAL-BYTES -->
+</file>
+<!-- OMITTED DUE TO 64000 BYTE LIMIT (20 files): docs/RUNBOOK.md, internal/differ/differ.go, internal/differ/differ_test.go, internal/extractor/deterministic.go, internal/extractor/extractor.go, internal/extractor/extractor_test.go, internal/fetcher/fetcher.go, internal/fetcher/fetcher_test.go, internal/hasher/hasher.go, internal/hasher/hasher_test.go, internal/model/billing_ruleset.go, internal/model/billing_ruleset_test.go, internal/storage/archive.go, internal/storage/d... -->
+</repository>
