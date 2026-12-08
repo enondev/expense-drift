@@ -38,11 +38,18 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: go.sum
 
+      - name: Debug env presence
+        run: |
+          for v in CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_TOKEN CLOUDFLARE_D1_DATABASE_ID CLOUDFLARE_KV_NAMESPACE_ID; do
+            if [ -n "${!v}" ]; then echo "$v=set"; else echo "$v=EMPTY"; fi
+          done
+
       - name: Install Wrangler (Cloudflare CLI)
         run: |
           npm install -g wrangler@latest
 
       - name: Apply D1 schema migration
+        if: github.event_name == 'workflow_dispatch'
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -51,6 +58,7 @@ jobs:
           wrangler d1 execute expense-drift --remote --file=./migrations/schema.sql
 
       - name: Seed vendors and targets (if manifest empty)
+        if: github.event_name == 'workflow_dispatch'
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
