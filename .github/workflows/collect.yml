@@ -47,6 +47,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
+          unset CF_ACCOUNT_ID CF_API_TOKEN
           wrangler d1 execute expensedrift --remote --file=./migrations/schema.sql
 
       - name: Seed vendors and targets (if manifest empty)
@@ -54,6 +55,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
+          unset CF_ACCOUNT_ID CF_API_TOKEN
           wrangler d1 execute expensedrift --remote --file=./migrations/seeds.sql
 
       - name: Run headless collection
