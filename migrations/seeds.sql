@@ -19,7 +19,7 @@ ON CONFLICT(id) DO UPDATE SET
 -- Watch Targets
 INSERT INTO watch_targets (id, vendor_id, surface_type, url, extract_selector, fetch_tier, next_check_at) VALUES
   ('vercel:pricing', 'vercel', 'pricing', 'https://vercel.com/pricing', NULL, 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-  ('vercel:rate-limits', 'vercel', 'rate_limits', 'https://vercel.com/docs/quotas', NULL, 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+  ('vercel:rate-limits', 'vercel', 'rate_limits', 'https://vercel.com/docs/limits', NULL, 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   ('linear:pricing', 'linear', 'pricing', 'https://linear.app/pricing', NULL, 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   ('linear:tos-dpa', 'linear', 'tos_dpa', 'https://linear.app/terms', NULL, 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
   ('supabase:pricing', 'supabase', 'pricing', 'https://supabase.com/pricing', NULL, 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
